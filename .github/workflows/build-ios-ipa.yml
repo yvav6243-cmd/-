@@ -1,0 +1,97 @@
+name: Build iOS IPA (arm64 Release)
+
+on:
+  workflow_dispatch:
+    inputs:
+      export_method:
+        description: "Signing export method (when Apple signing secrets are configured)"
+        required: false
+        default: "adhoc"
+        type: choice
+        options:
+          - adhoc
+          - development
+          - appstore
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-ipa:
+    name: Archive & Package MangaFlow (iPhone arm64 Release)
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer 2>/dev/null || true
+          xcodebuild -version
+
+      - name: Run Unit Tests on iPhone Simulator
+        run: |
+          DEST=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin).get("devices", {})
+          for runtime, devs in sorted(data.items(), reverse=True):
+              if "iOS" in runtime:
+                  for d in devs:
+                      if "iPhone" in d.get("name", "") and d.get("isAvailable"):
+                          print("platform=iOS Simulator,id=" + d["udid"])
+                          sys.exit(0)
+          ')
+          echo "Testing on: $DEST"
+          xcodebuild test \
+            -project MangaFlow.xcodeproj \
+            -scheme MangaFlow \
+            -destination "$DEST" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Import Apple Signing Certificate & Provisioning Profile (Optional Secrets)
+        id: signing
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [[ -n "$BUILD_CERTIFICATE_BASE64" && -n "$BUILD_PROVISION_PROFILE_BASE64" && -n "$APPLE_TEAM_ID" ]]; then
+            CERTIFICATE_PATH=$RUNNER_TEMP/build_certificate.p12
+            PP_PATH=$RUNNER_TEMP/build_pp.mobileprovision
+            KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
+            PASS="${KEYCHAIN_PASSWORD:-TemporaryKeychainPass123!}"
+
+            echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o "$CERTIFICATE_PATH"
+            echo -n "$BUILD_PROVISION_PROFILE_BASE64" | base64 --decode -o "$PP_PATH"
+
+            security create-keychain -p "$PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$PASS" "$KEYCHAIN_PATH"
+            security import "$CERTIFICATE_PATH" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple: -k "$PASS" "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+            mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+            UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" /dev/stdin <<< $(/usr/bin/security cms -D -i "$PP_PATH"))
+            cp "$PP_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/"$UUID".mobileprovision
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No signing secrets configured; will produce verified arm64 Release unsigned IPA for Sideloadly/AltStore."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build & Archive Release arm64 IPA
+        env:
+          DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          chmod +x ./scripts/build_ipa.sh
+          ./scripts/build_ipa.sh "${DEVELOPMENT_TEAM:-}" "${{ inputs.export_method || 'adhoc' }}"
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MangaFlow-iOS-IPA
+          path: dist/*.ipa
+          if-no-files-found: error
