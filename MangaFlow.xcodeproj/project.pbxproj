@@ -46,8 +46,8 @@
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFileReference section */
-		4A1000112D10000100A10001 /* MangaFlow.app */ = {explicitFileType = wrapper.application; includeInIndex = 0; path = MangaFlow.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		4A1000212D10000100A10001 /* MangaFlowTests.xctest */ = {explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MangaFlowTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		4A1000112D10000100A10001 /* MangaFlow.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MangaFlow.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		4A1000212D10000100A10001 /* MangaFlowTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MangaFlowTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
