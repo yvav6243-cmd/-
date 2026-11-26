@@ -1,0 +1,12 @@
+# Xcode & macOS build artifacts
+build/
+DerivedData/
+*.xcarchive
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.xcuserstate
+xcuserdata/
+.DS_Store
+*.swp
+*~.nib
