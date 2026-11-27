@@ -77,7 +77,7 @@ struct DiscoverView: View {
                         Text(
                             vm.filters.query.isEmpty
                                 ? "Загрузка русскоязычного каталога…"
-                                : "Поиск по Shikimori, MangaDex, AniList и MAL…"
+                                : "Поиск по Shikimori, MangaDex, AniList, MAL, Kitsu и MangaUpdates…"
                         )
                         .font(.mfCaption)
                         .foregroundStyle(.secondary)
@@ -96,10 +96,10 @@ struct DiscoverView: View {
                             ? "Нет тайтлов с главами на выбранном языке"
                             : "Ничего не найдено",
                         message: vm.filters.availabilityFilter == .withTranslatedChapters
-                            ? "В открытых источниках не найдено глав на языке «\(vm.filters.language.displayName)» по этому запросу. Переключите на «Все источники», чтобы найти тайтл по 4 базам и проверить статус перевода."
+                            ? "В открытых источниках не найдено глав на языке «\(vm.filters.language.displayName)» по этому запросу. Переключите на «Все источники», чтобы найти тайтл по 6 базам и проверить статус перевода."
                             : "Попробуйте русское, оригинальное или альтернативное название либо сбросьте активные фильтры.",
                         actionTitle: vm.filters.availabilityFilter == .withTranslatedChapters
-                            ? "Искать по всем 4 источникам"
+                            ? "Искать по всем 6 источникам"
                             : "Сбросить фильтры",
                         action: {
                             if vm.filters.availabilityFilter == .withTranslatedChapters {

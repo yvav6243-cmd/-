@@ -659,6 +659,304 @@ enum RussianCatalogLocalization {
     }
 }
 
+/// General cross-provider title matching, query-variant generation, and search relevance scoring.
+/// Safely unifies legitimate title variations across providers (e.g. "Omniscient Reader" vs
+/// "Omniscient Reader's Viewpoint" vs "Omniscient Reader's Point of View") without merging
+/// unrelated spin-offs, sequels, novels, or doujinshi.
+enum TitleMatchingHelper {
+
+    private static let stopWords: Set<String> = [
+        "the", "a", "an", "of", "in", "to", "for", "and", "or", "on", "at", "by", "from", "with", "s"
+    ]
+
+    /// Sequel / spin-off / format markers that prevent accidental cross-merging of distinct works.
+    private static let distinctEditionMarkers: [String] = [
+        "ragnarok", "shippuden", "next generations", "gaiden", "side story", "sidestory",
+        "anthology", "doujinshi", "novel", "book version", "spin-off", "spinoff", "arise",
+        "urek mazino", "zero", "afterword", "part 2", "season 2", "2nd season", "ii", "iii",
+        "dj -", " dj "
+    ]
+
+    /// Produces deduplicated search terms for cross-provider lookup, including subtitle- and
+    /// possessive-shortened English base forms as secondary fallbacks.
+    static func candidateSearchQueries(for manga: Manga) -> [String] {
+        var terms: [String] = []
+        func add(_ raw: String?) {
+            guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  t.count >= 2 else { return }
+            if !terms.contains(where: { $0.caseInsensitiveCompare(t) == .orderedSame }) {
+                terms.append(t)
+            }
+        }
+
+        add(manga.englishTitle)
+        if let en = manga.englishTitle {
+            add(shortenedBaseTitle(en))
+        }
+        add(manga.romajiTitle)
+        add(manga.originalTitle)
+        if let orig = manga.originalTitle {
+            add(shortenedBaseTitle(orig))
+        }
+        add(manga.russianTitle)
+        add(manga.nativeTitle)
+        add(manga.title)
+        return terms
+    }
+
+    /// Derives a clean shorter base form from a multi-word title when a subtitle or possessive tail is present:
+    /// - "Solo Leveling: Arise" -> "Solo Leveling"
+    /// - "Omniscient Reader's Viewpoint" -> "Omniscient Reader"
+    static func shortenedBaseTitle(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // 1. Strip subtitle after colon or em-dash if prefix is substantial
+        for sep in [":", " — ", " - "] {
+            if let range = trimmed.range(of: sep) {
+                let prefix = String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if prefix.count >= 8 {
+                    return prefix
+                }
+            }
+        }
+
+        // 2. Strip possessive tail ("Omniscient Reader's Viewpoint" -> "Omniscient Reader")
+        for marker in ["'s ", "’s "] {
+            if let range = trimmed.range(of: marker, options: .caseInsensitive) {
+                let prefix = String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if prefix.count >= 10 && prefix.contains(" ") {
+                    return prefix
+                }
+            }
+        }
+
+        return nil
+    }
+
+    /// Returns significant normalized tokens with English possessive `'s` stripped.
+    static func significantTokens(_ text: String) -> [String] {
+        let cleaned = text
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .replacingOccurrences(of: "ё", with: "е")
+            .replacingOccurrences(of: "'s", with: "")
+            .replacingOccurrences(of: "’s", with: "")
+
+        return cleaned
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { $0.count >= 2 && !stopWords.contains($0) }
+    }
+
+    /// True when one title carries a sequel/spin-off/novel/doujinshi marker absent from the other.
+    static func hasDistinctEditionMismatch(_ a: String, _ b: String) -> Bool {
+        let la = " " + a.lowercased() + " "
+        let lb = " " + b.lowercased() + " "
+        for marker in distinctEditionMarkers {
+            let token = marker.contains(" ") ? marker : " \(marker) "
+            let aHas = la.contains(token) || la.hasSuffix(" \(marker)")
+            let bHas = lb.contains(token) || lb.hasSuffix(" \(marker)")
+            if aHas != bHas {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Computes a cross-provider identity match score between `candidate` and `target`.
+    /// Score >= 160 represents a high-confidence match suitable for cross-provider unification.
+    static func matchScore(candidate: Manga, target: Manga) -> Int {
+        // 1. Direct shared cross-provider identifiers
+        if let a = candidate.mangaDexId, let b = target.mangaDexId, !a.isEmpty, a == b { return 1000 }
+        if let a = candidate.malId ?? candidate.shikimoriId,
+           let b = target.malId ?? target.shikimoriId, a == b { return 1000 }
+        if let a = candidate.anilistId, let b = target.anilistId, a == b { return 950 }
+        if let a = candidate.kitsuId, let b = target.kitsuId, !a.isEmpty, a == b { return 920 }
+        if let a = candidate.mangaUpdatesId, let b = target.mangaUpdatesId, a == b { return 920 }
+
+        // Guard against sequel / spin-off / doujinshi / novel collisions when IDs don't match
+        let candPrimary = candidate.englishTitle ?? candidate.originalTitle ?? candidate.title
+        let targetPrimary = target.englishTitle ?? target.originalTitle ?? target.title
+        if hasDistinctEditionMismatch(candPrimary, targetPrimary) {
+            return 0
+        }
+
+        let candTitles = candidate.allSearchableTitles
+        let targetTitles = target.allSearchableTitles
+
+        let candNorms = Set(candTitles.map(RussianCatalogLocalization.normalizeForMatching).filter { $0.count >= 3 })
+        let targetNorms = Set(targetTitles.map(RussianCatalogLocalization.normalizeForMatching).filter { $0.count >= 3 })
+
+        var score = 0
+
+        // 2. Exact normalized title match (any script: RU, EN, Romaji, Korean, Japanese, Chinese)
+        if !candNorms.isDisjoint(with: targetNorms) {
+            score = 300
+        }
+
+        // 3. Canonical transliteration match (non-CJK titles)
+        if score == 0 {
+            let candTrans = Set(
+                candTitles
+                    .filter { !TitleLocalizationEngine.containsCJKOrHangul($0) }
+                    .map(TitleLocalizationEngine.canonicalTransliterationKey)
+                    .filter { $0.count >= 5 }
+            )
+            let targetTrans = Set(
+                targetTitles
+                    .filter { !TitleLocalizationEngine.containsCJKOrHangul($0) }
+                    .map(TitleLocalizationEngine.canonicalTransliterationKey)
+                    .filter { $0.count >= 5 }
+            )
+            if !candTrans.isDisjoint(with: targetTrans) {
+                score = 240
+            }
+        }
+
+        // 4. Safe prefix or possessive-normalized word-subset match for legitimate publisher title variants
+        //    (e.g. "Omniscient Reader" <-> "Omniscient Reader's Viewpoint" <-> "Omniscient Reader's Point of View")
+        if score == 0 {
+            let yearsCompatible: Bool = {
+                guard let y1 = candidate.releaseYear, let y2 = target.releaseYear else { return true }
+                return abs(y1 - y2) <= 2
+            }()
+            let categoriesCompatible = candidate.category == target.category
+                || candidate.category == .manga
+                || target.category == .manga
+
+            if yearsCompatible && categoriesCompatible {
+                // 4a. Long normalized prefix containment (>= 10 chars & >= 52% ratio)
+                outerPrefix: for cn in candNorms where cn.count >= 10 {
+                    for tn in targetNorms where tn.count >= 10 {
+                        let shorter = min(cn.count, tn.count)
+                        let longer = max(cn.count, tn.count)
+                        if Double(shorter) / Double(longer) >= 0.52,
+                           (cn.hasPrefix(tn) || tn.hasPrefix(cn)) {
+                            score = 180
+                            break outerPrefix
+                        }
+                    }
+                }
+
+                // 4b. Word-token subset match on possessive-stripped tokens (requires >= 2 shared words, >= 10 total chars)
+                if score == 0 {
+                    let candTokenSets = candTitles
+                        .filter { !TitleLocalizationEngine.containsCJKOrHangul($0) }
+                        .map { significantTokens($0) }
+                        .filter { $0.count >= 2 && $0.joined().count >= 10 }
+                    let targetTokenSets = targetTitles
+                        .filter { !TitleLocalizationEngine.containsCJKOrHangul($0) }
+                        .map { significantTokens($0) }
+                        .filter { $0.count >= 2 && $0.joined().count >= 10 }
+
+                    outerTokens: for ct in candTokenSets {
+                        let cSet = Set(ct)
+                        for tt in targetTokenSets {
+                            let tSet = Set(tt)
+                            if cSet == tSet {
+                                score = 220
+                                break outerTokens
+                            }
+                            let isSubset = cSet.isSubset(of: tSet) || tSet.isSubset(of: cSet)
+                            if isSubset {
+                                let shared = cSet.intersection(tSet)
+                                let sharedChars = shared.reduce(0) { $0 + $1.count }
+                                let maxCount = max(cSet.count, tSet.count)
+                                if shared.count >= 2 && sharedChars >= 10 && Double(shared.count) / Double(maxCount) >= 0.5 {
+                                    score = 170
+                                    break outerTokens
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        guard score > 0 else { return 0 }
+
+        if candidate.category == target.category {
+            score += 30
+        }
+        if let y1 = candidate.releaseYear, let y2 = target.releaseYear, abs(y1 - y2) <= 1 {
+            score += 20
+        }
+        return score
+    }
+
+    /// Computes how relevant a `Manga` result is to an active user search query across ALL scripts & aliases
+    /// (Russian, English, Romaji, Korean Hangul, Japanese Kana/Kanji, Chinese Hanzi, and acronyms like "ORV").
+    static func queryRelevanceScore(manga: Manga, query: String) -> Int {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return 0 }
+
+        let normQuery = RussianCatalogLocalization.normalizeForMatching(trimmed)
+        let queryTokens = significantTokens(trimmed)
+        let lowerQuery = trimmed.lowercased()
+
+        var best = 0
+        for rawTitle in manga.allSearchableTitles {
+            let normTitle = RussianCatalogLocalization.normalizeForMatching(rawTitle)
+            guard !normTitle.isEmpty else { continue }
+
+            // Exact normalized match (includes exact acronym alias like "ORV", exact Hangul "전지적독자시점", exact RU "всеведущийчитатель")
+            if normTitle == normQuery {
+                best = max(best, 500)
+                continue
+            }
+
+            // Acronym match: e.g. query "ORV" matches initials of "Omniscient Reader's Viewpoint"
+            if normQuery.count >= 2 && normQuery.count <= 6 && !TitleLocalizationEngine.containsCJKOrHangul(rawTitle) {
+                let words = rawTitle
+                    .replacingOccurrences(of: "'s", with: "")
+                    .replacingOccurrences(of: "’s", with: "")
+                    .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                    .filter { !$0.isEmpty }
+                let initials = words.compactMap { $0.first.map { String($0).lowercased() } }.joined()
+                if initials == lowerQuery {
+                    best = max(best, 440)
+                }
+            }
+
+            if !normQuery.isEmpty {
+                if normTitle.hasPrefix(normQuery) {
+                    best = max(best, 340)
+                } else if normTitle.contains(normQuery) && normQuery.count >= 4 {
+                    best = max(best, 230)
+                } else if normQuery.hasPrefix(normTitle) && normTitle.count >= 8 {
+                    best = max(best, 300)
+                }
+            }
+
+            if !queryTokens.isEmpty {
+                let titleTokens = Set(significantTokens(rawTitle))
+                if !titleTokens.isEmpty {
+                    let hits = queryTokens.filter { qTok in
+                        titleTokens.contains(qTok) || titleTokens.contains(where: { $0.hasPrefix(qTok) && qTok.count >= 4 })
+                    }.count
+                    if hits == queryTokens.count {
+                        best = max(best, 310)
+                    } else if hits > 0 {
+                        let ratio = Double(hits) / Double(queryTokens.count)
+                        if ratio >= 0.5 {
+                            best = max(best, Int(200.0 * ratio))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Mild penalty if the result is clearly a novel/doujinshi/side-story when query didn't ask for one
+        let lowerTitle = (manga.englishTitle ?? manga.title).lowercased()
+        if !lowerQuery.contains("novel") && !lowerQuery.contains("side") && !lowerQuery.contains("dj") {
+            if lowerTitle.contains("(novel)") || lowerTitle.contains("doujinshi") || lowerTitle.contains(" dj ") {
+                best = max(0, best - 250)
+            }
+        }
+
+        return best
+    }
+}
+
 extension Sequence where Element: Hashable {
     func uniqued() -> [Element] {
         var seen = Set<Element>()

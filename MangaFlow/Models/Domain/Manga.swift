@@ -263,19 +263,49 @@ struct MultiSourceAvailabilityReport: Equatable {
     let checkedAt: Date
     let providerReports: [ProviderAvailabilityReport]
     let otherAvailableLanguages: [String]
+    let otherLanguageChapterCounts: [String: Int]
     let authorizedPlatforms: [AuthorizedPlatformLink]
     let discoveredTotalChapters: Int?
     let discoveredLatestChapter: String?
     let discoveredGroups: [String]
+    let officialExternalEpisodes: [Chapter]
+    let officialExternalLanguageCode: String?
+
+    init(
+        checkedAt: Date,
+        providerReports: [ProviderAvailabilityReport],
+        otherAvailableLanguages: [String],
+        otherLanguageChapterCounts: [String: Int] = [:],
+        authorizedPlatforms: [AuthorizedPlatformLink],
+        discoveredTotalChapters: Int?,
+        discoveredLatestChapter: String?,
+        discoveredGroups: [String],
+        officialExternalEpisodes: [Chapter] = [],
+        officialExternalLanguageCode: String? = nil
+    ) {
+        self.checkedAt = checkedAt
+        self.providerReports = providerReports
+        self.otherAvailableLanguages = otherAvailableLanguages
+        self.otherLanguageChapterCounts = otherLanguageChapterCounts
+        self.authorizedPlatforms = authorizedPlatforms
+        self.discoveredTotalChapters = discoveredTotalChapters
+        self.discoveredLatestChapter = discoveredLatestChapter
+        self.discoveredGroups = discoveredGroups
+        self.officialExternalEpisodes = officialExternalEpisodes
+        self.officialExternalLanguageCode = officialExternalLanguageCode
+    }
 
     static let empty = MultiSourceAvailabilityReport(
         checkedAt: Date(),
         providerReports: [],
         otherAvailableLanguages: [],
+        otherLanguageChapterCounts: [:],
         authorizedPlatforms: [],
         discoveredTotalChapters: nil,
         discoveredLatestChapter: nil,
-        discoveredGroups: []
+        discoveredGroups: [],
+        officialExternalEpisodes: [],
+        officialExternalLanguageCode: nil
     )
 }
 

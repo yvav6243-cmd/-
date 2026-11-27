@@ -1247,6 +1247,7 @@ struct MangaDetailView: View {
                 .foregroundStyle(.secondary)
 
             if !otherLanguages.isEmpty {
+                let langCounts = viewModel?.multiSourceReport?.otherLanguageChapterCounts ?? [:]
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Доступны главы на других языках (автоподстановка отключена):")
                         .font(.mfMicro)
@@ -1255,12 +1256,13 @@ struct MangaDetailView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(otherLanguages.prefix(6), id: \.self) { code in
+                                let countSuffix = langCounts[code.lowercased()].map { " (\($0))" } ?? ""
                                 if let targetLang = ContentLanguage(rawValue: code.lowercased()), let vm = viewModel {
                                     Button {
                                         Haptics.selection()
                                         Task { await vm.changeLanguage(targetLang) }
                                     } label: {
-                                        Label("Открыть \(targetLang.shortBadge)", systemImage: "globe")
+                                        Label("Открыть \(targetLang.shortBadge)\(countSuffix)", systemImage: "globe")
                                             .font(.mfMicro)
                                             .foregroundStyle(Color.accentColor)
                                             .padding(.horizontal, 10)
@@ -1269,7 +1271,7 @@ struct MangaDetailView: View {
                                     }
                                     .buttonStyle(.plain)
                                 } else {
-                                    Text(code.uppercased())
+                                    Text("\(code.uppercased())\(countSuffix)")
                                         .font(.mfMicro)
                                         .foregroundStyle(.secondary)
                                         .padding(.horizontal, 8)
@@ -1280,6 +1282,58 @@ struct MangaDetailView: View {
                         }
                     }
                 }
+            }
+
+            if let report = viewModel?.multiSourceReport,
+               !report.officialExternalEpisodes.isEmpty {
+                let extLang = (report.officialExternalLanguageCode ?? "en").uppercased()
+                let recentOfficial = Array(report.officialExternalEpisodes.reversed().prefix(5))
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Label("Последние официальные главы WEBTOON (\(extLang))", systemImage: "sparkles.rectangle.stack")
+                            .font(.mfMicro)
+                            .foregroundStyle(Color.accentColor)
+                        Spacer()
+                        if let vm = viewModel,
+                           let targetLang = ContentLanguage(rawValue: (report.officialExternalLanguageCode ?? "en").lowercased()),
+                           vm.selectedLanguage != targetLang {
+                            Button("Все (\(report.officialExternalEpisodes.count))") {
+                                Haptics.selection()
+                                Task { await vm.changeLanguage(targetLang) }
+                            }
+                            .font(.mfMicro)
+                            .foregroundStyle(Color.accentColor)
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    ForEach(recentOfficial) { episode in
+                        if let extURL = episode.externalURL {
+                            Link(destination: extURL) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "arrow.up.right.circle.fill")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(Color.accentColor)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(episode.displayTitle)
+                                            .font(.mfCaption)
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        if let pub = episode.publishedAt {
+                                            Text("WEBTOON • \(DateFormatters.relativeString(from: pub))")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        }
+                    }
+                }
+                .padding(10)
+                .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
             if let report = viewModel?.multiSourceReport, !report.providerReports.isEmpty {
@@ -1440,8 +1494,12 @@ struct MangaDetailView: View {
     }
 
     private var effectiveTotalChapters: Int? {
-        if let total = activeManga.totalChapters, total > 0 {
-            return total
+        let best = [
+            activeManga.totalChapters,
+            viewModel?.multiSourceReport?.discoveredTotalChapters
+        ].compactMap { $0 }.filter { $0 > 0 }.max()
+        if let best {
+            return best
         }
         if let vm = viewModel, !vm.deduplicatedGroupsAscending.isEmpty {
             return vm.deduplicatedGroupsAscending.count
@@ -1744,7 +1802,8 @@ struct MangaDetailView: View {
             return parts.isEmpty ? "только метаданные" : parts.joined(separator: " • ") + " (без прямых изображений)"
         case .unavailableInRequestedLanguage(let other, let removed):
             if removed > 0 {
-                return "0 открытых глав (удалено правообладателем: \(removed))"
+                let langPart = other.isEmpty ? "" : "; открыто: \(other.prefix(4).map { $0.uppercased() }.joined(separator: ", "))"
+                return "0 открытых глав (удалено правообладателем: \(removed)\(langPart))"
             }
             if !other.isEmpty {
                 return "нет на выбранном языке; есть \(other.prefix(4).map { $0.uppercased() }.joined(separator: ", "))"

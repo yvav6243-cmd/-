@@ -88,6 +88,7 @@ final class ReadingCoordinatorService: ReadingContentProvider, @unchecked Sendab
     private let localStore: LocalChapterStore
     private let kitsuService: KitsuMetadataService
     private let mangaUpdatesService: MangaUpdatesService
+    private let webtoonService: WebtoonOfficialRSSService
     private let pageCache: ChapterPageListCache
     private let pageDeduplicator = InFlightPageListDeduplicator()
 
@@ -96,12 +97,14 @@ final class ReadingCoordinatorService: ReadingContentProvider, @unchecked Sendab
         localStore: LocalChapterStore = .shared,
         kitsuService: KitsuMetadataService = KitsuMetadataService(),
         mangaUpdatesService: MangaUpdatesService = MangaUpdatesService(),
+        webtoonService: WebtoonOfficialRSSService = WebtoonOfficialRSSService(),
         pageCache: ChapterPageListCache = ChapterPageListCache()
     ) {
         self.mangaDexReader = mangaDexReader
         self.localStore = localStore
         self.kitsuService = kitsuService
         self.mangaUpdatesService = mangaUpdatesService
+        self.webtoonService = webtoonService
         self.pageCache = pageCache
     }
 
@@ -251,12 +254,33 @@ final class ReadingCoordinatorService: ReadingContentProvider, @unchecked Sendab
 
         let (kitsuCatalog, muSummary) = await (kitsuCatalogTask, muSummaryTask)
 
-        let remoteChapters = dexFetchResult?.chapters ?? []
-        let combined = mergeChapters(local: localChapters, remote: remoteChapters)
         let authorizedPlatforms = OfficialPlatformsCatalogService.collectAuthorizedPlatforms(
             for: manga,
             additionalLinks: muSummary?.officialLinks ?? []
         )
+
+        // Check official WEBTOON public RSS feed whenever verified official WEBTOON links exist
+        // (100% legitimate official syndication feed: real episode numbers, dates, and official viewer URLs).
+        let webtoonFeed = await webtoonService.fetchOfficialEpisodes(
+            mangaId: manga.id,
+            externalLinks: manga.externalLinks,
+            authorizedPlatforms: authorizedPlatforms,
+            preferredLanguage: preferredLanguage,
+            bypassCache: forceRefresh
+        )
+
+        // Strict language integrity: merge WEBTOON official episodes into the active chapter feed ONLY
+        // when their language matches `preferredLanguage` (never silently inject EN chapters into RU!).
+        let matchingWebtoonChapters: [Chapter] = {
+            guard let feed = webtoonFeed,
+                  feed.languageCode.lowercased() == preferredLanguage.rawValue.lowercased() else {
+                return []
+            }
+            return feed.chapters
+        }()
+
+        let remoteChapters = (dexFetchResult?.chapters ?? []) + matchingWebtoonChapters
+        let combined = mergeChapters(local: localChapters, remote: remoteChapters)
 
         // Assemble transparent per-provider availability diagnostics
         var providerReports: [ProviderAvailabilityReport] = []
@@ -270,6 +294,7 @@ final class ReadingCoordinatorService: ReadingContentProvider, @unchecked Sendab
         }
 
         var otherLangs: [String] = []
+        var otherLangCounts: [String: Int] = [:]
         var unavailableCount = 0
 
         if !enabledProviders.contains(.mangaDex) {
@@ -311,15 +336,31 @@ final class ReadingCoordinatorService: ReadingContentProvider, @unchecked Sendab
                     requiresAuthentication: true
                 ))
             } else {
-                async let allLangsTask: [String] = resolved.availableLanguages.isEmpty
-                    ? await mangaDexReader.fetchAvailableLanguagesForManga(mangaDexId: resolved.id)
-                    : resolved.availableLanguages
+                async let openLangCountsTask = mangaDexReader.fetchOpenChapterCountsByLanguage(mangaDexId: resolved.id)
                 async let unavailableCountTask: Int = mangaDexReader.fetchUnavailableChapterCount(
                     mangaDexId: resolved.id,
                     language: preferredLanguage
                 )
-                let (allLangs, removed) = await (allLangsTask, unavailableCountTask)
-                otherLangs = allLangs.filter { $0.lowercased() != preferredLanguage.rawValue.lowercased() }.uniqued()
+                let (liveCounts, removed) = await (openLangCountsTask, unavailableCountTask)
+                let reqCode = preferredLanguage.rawValue.lowercased()
+                let filteredLiveCounts = liveCounts.filter { $0.key != reqCode && $0.value > 0 }
+                otherLangCounts = filteredLiveCounts
+
+                if !filteredLiveCounts.isEmpty {
+                    // Prioritize English first if available, then highest open chapter count
+                    otherLangs = filteredLiveCounts.keys.sorted { lhs, rhs in
+                        if (lhs == "en") != (rhs == "en") { return lhs == "en" }
+                        let lc = filteredLiveCounts[lhs] ?? 0
+                        let rc = filteredLiveCounts[rhs] ?? 0
+                        if lc != rc { return lc > rc }
+                        return lhs < rhs
+                    }
+                } else {
+                    let fallbackLangs = resolved.availableLanguages.isEmpty
+                        ? await mangaDexReader.fetchAvailableLanguagesForManga(mangaDexId: resolved.id)
+                        : resolved.availableLanguages
+                    otherLangs = fallbackLangs.filter { $0.lowercased() != reqCode }.uniqued()
+                }
                 unavailableCount = removed
 
                 providerReports.append(ProviderAvailabilityReport(
@@ -336,6 +377,25 @@ final class ReadingCoordinatorService: ReadingContentProvider, @unchecked Sendab
                 state: .unavailableInRequestedLanguage(otherLanguages: [], removedCount: 0),
                 requiresAuthentication: false
             ))
+        }
+
+        if let webtoonFeed, !webtoonFeed.chapters.isEmpty {
+            let langLabel = webtoonFeed.languageCode.uppercased()
+            let latestTag = webtoonFeed.latestEpisodeNumber.map { ", до гл. \($0)" } ?? ""
+            providerReports.append(ProviderAvailabilityReport(
+                providerId: "webtoon-rss",
+                providerName: "WEBTOON (\(langLabel))",
+                state: .externalOfficialChapters(
+                    chapterCount: webtoonFeed.chapters.count,
+                    platform: "WEBTOON (\(langLabel)\(latestTag))"
+                ),
+                requiresAuthentication: true
+            ))
+            // Ensure English is surfaced as a switchable language when official EN WEBTOON episodes exist
+            if webtoonFeed.languageCode.lowercased() != preferredLanguage.rawValue.lowercased(),
+               !otherLangs.contains(where: { $0.lowercased() == webtoonFeed.languageCode.lowercased() }) {
+                otherLangs.insert(webtoonFeed.languageCode.lowercased(), at: 0)
+            }
         }
 
         if let kitsu = kitsuCatalog, kitsu.chapterCount > 0 {
@@ -370,39 +430,61 @@ final class ReadingCoordinatorService: ReadingContentProvider, @unchecked Sendab
             ))
         }
 
-        let discoveredTotal = [manga.totalChapters, kitsuCatalog?.chapterCount, muSummary?.latestChapter]
+        let webtoonLatestInt = webtoonFeed?.latestEpisodeNumber.flatMap { Int($0) }
+        let discoveredTotal = [manga.totalChapters, kitsuCatalog?.chapterCount, muSummary?.latestChapter, webtoonLatestInt]
             .compactMap { $0 }
             .filter { $0 > 0 }
             .max()
-        let discoveredLatest = muSummary?.latestChapter.map(String.init) ?? kitsuCatalog?.latestChapter
+        let discoveredLatest: String? = {
+            let candidates: [(Double, String)] = [
+                webtoonFeed?.latestEpisodeNumber.flatMap { s in Double(s).map { ($0, s) } },
+                muSummary?.latestChapter.map { (Double($0), String($0)) },
+                kitsuCatalog?.latestChapter.flatMap { s in Double(s).map { ($0, s) } }
+            ].compactMap { $0 }
+            return candidates.max(by: { $0.0 < $1.0 })?.1
+                ?? muSummary?.latestChapter.map(String.init)
+                ?? kitsuCatalog?.latestChapter
+                ?? webtoonFeed?.latestEpisodeNumber
+        }()
 
         let multiSourceReport = MultiSourceAvailabilityReport(
             checkedAt: Date(),
             providerReports: providerReports,
             otherAvailableLanguages: otherLangs,
+            otherLanguageChapterCounts: otherLangCounts,
             authorizedPlatforms: authorizedPlatforms,
             discoveredTotalChapters: discoveredTotal,
             discoveredLatestChapter: discoveredLatest,
-            discoveredGroups: muSummary?.activeGroups ?? []
+            discoveredGroups: muSummary?.activeGroups ?? [],
+            officialExternalEpisodes: webtoonFeed?.chapters ?? [],
+            officialExternalLanguageCode: webtoonFeed?.languageCode
         )
 
         if combined.isEmpty {
             let noTranslationReason: String
+            let licensorSuffix = manga.russianLicensors.isEmpty
+                ? ""
+                : " Официальный издатель в РФ: \(manga.russianLicensors.joined(separator: ", "))."
+            let webtoonSuffix: String = {
+                guard let feed = webtoonFeed, let latest = feed.latestEpisodeNumber else { return "" }
+                return " На официальном WEBTOON (\(feed.languageCode.uppercased())) доступны свежие главы вплоть до гл. \(latest)."
+            }()
+
             if preferredLanguage == .russian {
                 if unavailableCount > 0 {
-                    noTranslationReason = "На MangaDex числятся \(unavailableCount) удалённых/недоступных глав на русском (ограничения правообладателя). Открытые страницы отсутствуют; другие языки автоматически не подставляются."
+                    noTranslationReason = "На MangaDex числятся \(unavailableCount) удалённых/недоступных глав на русском (ограничения правообладателя).\(licensorSuffix)\(webtoonSuffix) Другие языки автоматически не подставляются."
                 } else if !authorizedPlatforms.isEmpty {
                     let names = authorizedPlatforms.prefix(3).map(\.platformName).joined(separator: ", ")
-                    noTranslationReason = "Открытые главы на русском отсутствуют, но тайтл доступен на официальных платформах (\(names))."
+                    noTranslationReason = "Открытые главы на русском отсутствуют, но тайтл доступен на официальных платформах (\(names)).\(licensorSuffix)\(webtoonSuffix)"
                 } else if !manga.russianLicensors.isEmpty {
-                    noTranslationReason = "Главы на русском языке отсутствуют в открытом доступе (официальный издатель в РФ: \(manga.russianLicensors.joined(separator: ", ")))."
+                    noTranslationReason = "Главы на русском языке отсутствуют в открытом доступе.\(licensorSuffix)\(webtoonSuffix)"
                 } else {
-                    noTranslationReason = "Проверены все подключённые источники — открытые главы на русском языке сейчас отсутствуют."
+                    noTranslationReason = "Проверены все подключённые источники — открытые главы на русском языке сейчас отсутствуют.\(webtoonSuffix)"
                 }
             } else if unavailableCount > 0 {
-                noTranslationReason = "На MangaDex числятся \(unavailableCount) недоступных глав на языке «\(preferredLanguage.displayName)» (ограничения правообладателя)."
+                noTranslationReason = "На MangaDex числятся \(unavailableCount) недоступных глав на языке «\(preferredLanguage.displayName)» (ограничения правообладателя).\(webtoonSuffix)"
             } else {
-                noTranslationReason = "Проверены все подключённые источники — главы на языке «\(preferredLanguage.displayName)» отсутствуют."
+                noTranslationReason = "Проверены все подключённые источники — главы на языке «\(preferredLanguage.displayName)» отсутствуют.\(webtoonSuffix)"
             }
 
             let meta = ChapterFeedMetadata(
@@ -429,10 +511,16 @@ final class ReadingCoordinatorService: ReadingContentProvider, @unchecked Sendab
             )
         }
 
-        let providerLabel = localChapters.isEmpty ? "MangaDex" : "MangaDex + Офлайн"
+        let providerLabel: String = {
+            var parts: [String] = []
+            if !(dexFetchResult?.chapters ?? []).isEmpty { parts.append("MangaDex") }
+            if !matchingWebtoonChapters.isEmpty { parts.append("WEBTOON") }
+            if !localChapters.isEmpty { parts.append("Офлайн") }
+            return parts.isEmpty ? "MangaDex" : parts.joined(separator: " + ")
+        }()
         let meta = ChapterFeedMetadata(
             providerName: providerLabel,
-            providerReportedReleaseCount: (dexFetchResult?.providerReportedTotal ?? 0) + localChapters.count,
+            providerReportedReleaseCount: (dexFetchResult?.providerReportedTotal ?? 0) + matchingWebtoonChapters.count + localChapters.count,
             fetchedReleaseCount: combined.count,
             pagesFetched: max(1, dexFetchResult?.pagesFetched ?? 1),
             failedPageCount: dexFetchResult?.failedPageCount ?? 0,

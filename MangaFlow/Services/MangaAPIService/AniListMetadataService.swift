@@ -102,13 +102,54 @@ final class AniListMetadataService: MangaMetadataProvider {
     }
 
     func fetchMangaDetails(_ manga: Manga) async throws -> Manga {
-        guard let anilistId = manga.anilistId else {
-            return manga
+        // 1. Direct AniList ID lookup
+        if let anilistId = manga.anilistId {
+            if let found = try await executeSingleDetailQuery(
+                query: Self.detailByIdGraphQLQuery,
+                variables: ["id": anilistId],
+                preserving: manga
+            ) {
+                return found
+            }
         }
 
+        // 2. Direct MyAnimeList / Shikimori cross-ID lookup (links Shikimori/MAL/MangaDex titles to AniList banners & official WEBTOON/Tapas links)
+        if let malId = manga.malId ?? manga.shikimoriId {
+            if let found = try? await executeSingleDetailQuery(
+                query: Self.detailByMalIdGraphQLQuery,
+                variables: ["idMal": malId],
+                preserving: manga
+            ) {
+                return found
+            }
+        }
+
+        // 3. Cross-alias title fallback when neither AniList ID nor MAL ID is populated
+        let queries = TitleMatchingHelper.candidateSearchQueries(for: manga)
+            .filter { !RussianCatalogLocalization.containsCyrillic($0) }
+        var bestMatch: (manga: Manga, score: Int)? = nil
+        for term in queries.prefix(2) {
+            if let candidates = try? await searchManga(filters: SearchFilters(query: term), page: 1, perPage: 6).items {
+                for cand in candidates {
+                    let score = TitleMatchingHelper.matchScore(candidate: cand, target: manga)
+                    if score >= 160, score > (bestMatch?.score ?? 0) {
+                        bestMatch = (cand, score)
+                    }
+                }
+            }
+            if (bestMatch?.score ?? 0) >= 300 { break }
+        }
+        return bestMatch?.manga ?? manga
+    }
+
+    private func executeSingleDetailQuery(
+        query: String,
+        variables: [String: Any],
+        preserving manga: Manga
+    ) async throws -> Manga? {
         let payload: [String: Any] = [
-            "query": Self.detailGraphQLQuery,
-            "variables": ["id": anilistId]
+            "query": query,
+            "variables": variables
         ]
 
         let bodyData = try JSONSerialization.data(withJSONObject: payload)
@@ -122,10 +163,10 @@ final class AniListMetadataService: MangaMetadataProvider {
 
         let response: AniListSingleEnvelope = try await httpClient.send(endpoint, decoder: JSONDecoder())
         guard let media = response.data?.Media else {
-            return manga
+            return nil
         }
         return media.toDomainManga(
-            preservingShikimoriId: manga.shikimoriId,
+            preservingShikimoriId: manga.shikimoriId ?? manga.malId,
             preservingMangaDexId: manga.mangaDexId
         )
     }
@@ -158,6 +199,7 @@ final class AniListMetadataService: MangaMetadataProvider {
 
     private static let mediaFieldsFragment = """
     id
+    idMal
     title {
       romaji
       english
@@ -238,9 +280,17 @@ final class AniListMetadataService: MangaMetadataProvider {
     }
     """
 
-    private static let detailGraphQLQuery = """
+    private static let detailByIdGraphQLQuery = """
     query ($id: Int) {
       Media(id: $id, type: MANGA) {
+        \(mediaFieldsFragment)
+      }
+    }
+    """
+
+    private static let detailByMalIdGraphQLQuery = """
+    query ($idMal: Int) {
+      Media(idMal: $idMal, type: MANGA) {
         \(mediaFieldsFragment)
       }
     }
@@ -313,6 +363,7 @@ struct AniListMediaDTO: Decodable {
     }
 
     let id: Int
+    let idMal: Int?
     let title: TitleDTO?
     let synonyms: [String]?
     let description: String?
@@ -381,7 +432,8 @@ struct AniListMediaDTO: Decodable {
         return Manga(
             id: "anilist-\(id)",
             source: .aniList,
-            shikimoriId: preservingShikimoriId,
+            shikimoriId: preservingShikimoriId ?? idMal,
+            malId: idMal ?? preservingShikimoriId,
             anilistId: id,
             mangaDexId: preservingMangaDexId,
             title: resolvedTitles.displayTitle,

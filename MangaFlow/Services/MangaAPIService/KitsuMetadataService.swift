@@ -121,17 +121,7 @@ final class KitsuMetadataService: MangaMetadataProvider {
             return single.data.toDomainManga()
         }
 
-        let term = manga.englishTitle ?? manga.romajiTitle ?? manga.originalTitle ?? manga.title
-        let candidates = try await searchManga(
-            filters: SearchFilters(query: term),
-            page: 1,
-            perPage: 5
-        ).items
-
-        let knownNorms = Set(manga.allSearchableTitles.map(RussianCatalogLocalization.normalizeForMatching).filter { $0.count >= 3 })
-        if let match = candidates.first(where: { cand in
-            cand.allSearchableTitles.map(RussianCatalogLocalization.normalizeForMatching).contains(where: { knownNorms.contains($0) })
-        }) {
+        if let match = await resolveBestMatch(for: manga) {
             return match
         }
         return manga
@@ -144,11 +134,7 @@ final class KitsuMetadataService: MangaMetadataProvider {
         var knownCount = manga.totalChapters ?? 0
 
         if resolvedId == nil {
-            let term = manga.englishTitle ?? manga.romajiTitle ?? manga.originalTitle ?? manga.title
-            guard let found = try? await searchManga(filters: SearchFilters(query: term), page: 1, perPage: 5).items.first(where: { cand in
-                let targetNorms = Set(manga.allSearchableTitles.map(RussianCatalogLocalization.normalizeForMatching).filter { $0.count >= 3 })
-                return cand.allSearchableTitles.map(RussianCatalogLocalization.normalizeForMatching).contains(where: { targetNorms.contains($0) })
-            }) else {
+            guard let found = await resolveBestMatch(for: manga) else {
                 return nil
             }
             resolvedId = found.kitsuId
@@ -180,6 +166,23 @@ final class KitsuMetadataService: MangaMetadataProvider {
         return (kitsuId, effectiveCount, latestStr)
     }
 
+    private func resolveBestMatch(for manga: Manga) async -> Manga? {
+        let queries = TitleMatchingHelper.candidateSearchQueries(for: manga)
+            .filter { !RussianCatalogLocalization.containsCyrillic($0) }
+        var best: (manga: Manga, score: Int)? = nil
+        for term in queries.prefix(2) {
+            let candidates = (try? await searchManga(filters: SearchFilters(query: term), page: 1, perPage: 8).items) ?? []
+            for cand in candidates {
+                let score = TitleMatchingHelper.matchScore(candidate: cand, target: manga)
+                if score >= 160, score > (best?.score ?? 0) {
+                    best = (cand, score)
+                }
+            }
+            if (best?.score ?? 0) >= 300 { break }
+        }
+        return best?.manga
+    }
+
     private func executeMangaList(
         queryItems: [URLQueryItem],
         page: Int,
@@ -193,7 +196,10 @@ final class KitsuMetadataService: MangaMetadataProvider {
         )
         let envelope: KitsuMangaListEnvelope = try await httpClient.send(endpoint, decoder: JSONDecoder())
         let items = envelope.data
-            .filter { ($0.attributes.subtype ?? "").lowercased() != "novel" }
+            .filter {
+                let sub = ($0.attributes.subtype ?? "").lowercased()
+                return sub != "novel" && sub != "doujin"
+            }
             .map { $0.toDomainManga() }
         let total = envelope.meta?.count ?? 0
         let hasNext = (page * perPage) < total

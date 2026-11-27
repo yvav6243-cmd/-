@@ -116,16 +116,10 @@ final class MangaUpdatesService: MangaMetadataProvider {
             return detail.toDomainManga()
         }
 
-        let term = manga.englishTitle ?? manga.romajiTitle ?? manga.originalTitle ?? manga.title
-        let candidates = try await searchManga(filters: SearchFilters(query: term), page: 1, perPage: 5).items
-        let knownNorms = Set(manga.allSearchableTitles.map(RussianCatalogLocalization.normalizeForMatching).filter { $0.count >= 3 })
-        if let matched = candidates.first(where: { cand in
-            cand.allSearchableTitles.map(RussianCatalogLocalization.normalizeForMatching).contains(where: { knownNorms.contains($0) })
-        }), let sid = matched.mangaUpdatesId {
+        if let sid = await resolveBestSeriesId(for: manga) {
             if let detail = try? await fetchSeriesDetailDTO(seriesId: sid) {
                 return detail.toDomainManga()
             }
-            return matched
         }
         return manga
     }
@@ -134,16 +128,8 @@ final class MangaUpdatesService: MangaMetadataProvider {
     /// latest published chapter, and active scanlation groups across platforms.
     func fetchSeriesReleaseSummary(for manga: Manga) async -> MangaUpdatesReleaseSummary? {
         var resolvedSeriesId = manga.mangaUpdatesId
-
         if resolvedSeriesId == nil {
-            let term = manga.englishTitle ?? manga.romajiTitle ?? manga.originalTitle ?? manga.title
-            if let results = try? await searchManga(filters: SearchFilters(query: term), page: 1, perPage: 5).items {
-                let targetNorms = Set(manga.allSearchableTitles.map(RussianCatalogLocalization.normalizeForMatching).filter { $0.count >= 3 })
-                let match = results.first(where: { cand in
-                    cand.allSearchableTitles.map(RussianCatalogLocalization.normalizeForMatching).contains(where: { targetNorms.contains($0) })
-                })
-                resolvedSeriesId = match?.mangaUpdatesId
-            }
+            resolvedSeriesId = await resolveBestSeriesId(for: manga)
         }
 
         guard let seriesId = resolvedSeriesId,
@@ -206,6 +192,24 @@ final class MangaUpdatesService: MangaMetadataProvider {
         )
     }
 
+    private func resolveBestSeriesId(for manga: Manga) async -> Int? {
+        let queries = TitleMatchingHelper.candidateSearchQueries(for: manga)
+            .filter { !RussianCatalogLocalization.containsCyrillic($0) }
+        var best: (seriesId: Int, score: Int)? = nil
+        for term in queries.prefix(2) {
+            let results = (try? await searchManga(filters: SearchFilters(query: term), page: 1, perPage: 8).items) ?? []
+            for cand in results {
+                guard let sid = cand.mangaUpdatesId else { continue }
+                let score = TitleMatchingHelper.matchScore(candidate: cand, target: manga)
+                if score >= 160, score > (best?.score ?? 0) {
+                    best = (sid, score)
+                }
+            }
+            if (best?.score ?? 0) >= 300 { break }
+        }
+        return best?.seriesId
+    }
+
     private func fetchSeriesDetailDTO(seriesId: Int) async throws -> MangaUpdatesSeriesDetailDTO {
         let endpoint = Endpoint(
             host: "api.mangaupdates.com",
@@ -225,7 +229,10 @@ final class MangaUpdatesService: MangaMetadataProvider {
         )
         let envelope: MangaUpdatesSearchEnvelope = try await httpClient.send(endpoint, decoder: JSONDecoder())
         let items = envelope.results
-            .filter { ($0.record.type ?? "").lowercased() != "novel" }
+            .filter {
+                let kind = ($0.record.type ?? "").lowercased()
+                return kind != "novel" && kind != "doujinshi"
+            }
             .map { $0.record.toDomainManga() }
         let total = envelope.total_hits ?? items.count
         let perPage = (payload["perpage"] as? Int) ?? 20
@@ -272,16 +279,7 @@ final class MangaUpdatesService: MangaMetadataProvider {
             guard knownOfficialHosts.contains(where: { host.contains($0) }) else { continue }
 
             let displayName = source != .externalOfficial ? source.displayName : rawLabel
-            let langBadge: String
-            if host.contains(".ru") || rawLabel.lowercased().contains("rus") || rawLabel.lowercased().contains("русс") {
-                langBadge = "RU"
-            } else if host.contains("kakao.com") || host.contains("naver.com") {
-                langBadge = "KO"
-            } else if host.contains("shonenjumpplus") || host.contains("comic-walker") {
-                langBadge = "JA"
-            } else {
-                langBadge = "EN"
-            }
+            let langBadge = Self.inferLanguageBadge(url: parsedURL, rawLabel: rawLabel)
 
             results.append(AuthorizedPlatformLink(
                 platformName: displayName,
@@ -293,6 +291,36 @@ final class MangaUpdatesService: MangaMetadataProvider {
         }
 
         return results
+    }
+
+    static func inferLanguageBadge(url: URL, rawLabel: String?) -> String {
+        let host = url.host?.lowercased() ?? ""
+        let label = (rawLabel ?? "").lowercased()
+        let pathParts = url.pathComponents.map { $0.lowercased() }
+
+        if host.contains("webtoons.com"), pathParts.count >= 2 {
+            switch pathParts[1] {
+            case "ru": return "RU"
+            case "en": return "EN"
+            case "fr": return "FR"
+            case "es": return "ES"
+            case "de": return "DE"
+            case "th": return "TH"
+            case "id": return "ID"
+            case "zh-hant", "zh": return "ZH"
+            default: break
+            }
+        }
+        if host.contains(".ru") || label.contains("rus") || label.contains("русс") { return "RU" }
+        if host.contains("kakao.com") || host.contains("naver.com") || label.contains("korean") { return "KO" }
+        if host.contains("shonenjumpplus") || host.contains("comic-walker") || label.contains("japanese") { return "JA" }
+        if label.contains("french") || label.contains("français") { return "FR" }
+        if label.contains("spanish") || label.contains("español") { return "ES" }
+        if label.contains("german") || label.contains("deutsch") { return "DE" }
+        if label.contains("chinese") || label.contains("traditional") { return "ZH" }
+        if label.contains("thai") { return "TH" }
+        if label.contains("indonesian") { return "ID" }
+        return "EN"
     }
 }
 

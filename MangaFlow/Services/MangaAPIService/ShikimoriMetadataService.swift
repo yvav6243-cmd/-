@@ -218,41 +218,30 @@ final class ShikimoriMetadataService: MangaMetadataProvider {
             return cached
         }
 
-        let queries = [manga.russianTitle, manga.englishTitle, manga.originalTitle, manga.romajiTitle, manga.title]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        let queries = TitleMatchingHelper.candidateSearchQueries(for: manga)
+        var bestMatch: (manga: Manga, score: Int)? = nil
 
-        let knownNorms = Set(
-            manga.allSearchableTitles
-                .map(RussianCatalogLocalization.normalizeForMatching)
-                .filter { !$0.isEmpty }
-        )
-
-        for term in queries.uniqued().prefix(2) {
+        for term in queries.prefix(3) {
             let variables: [String: Any] = [
                 "search": term,
-                "limit": 5,
+                "limit": 8,
                 "kind": "manga,manhwa,manhua",
                 "censored": true
             ]
-            let candidates = (try? await executeGraphQLList(variables: variables, page: 1, perPage: 5).items) ?? []
+            let candidates = (try? await executeGraphQLList(variables: variables, page: 1, perPage: 8).items) ?? []
             for candidate in candidates {
-                let candidateNorms = candidate.allSearchableTitles
-                    .map(RussianCatalogLocalization.normalizeForMatching)
-                    .filter { !$0.isEmpty }
-
-                if candidateNorms.contains(where: { knownNorms.contains($0) }) {
-                    await cache.set(key: cacheKey, manga: candidate)
-                    return candidate
-                }
-
-                for known in knownNorms where known.count >= 6 {
-                    if candidateNorms.contains(where: { $0.count >= 6 && ($0.hasPrefix(known) || known.hasPrefix($0)) }) {
-                        await cache.set(key: cacheKey, manga: candidate)
-                        return candidate
-                    }
+                let score = TitleMatchingHelper.matchScore(candidate: candidate, target: manga)
+                if score >= 160, score > (bestMatch?.score ?? 0) {
+                    bestMatch = (candidate, score)
                 }
             }
+            if (bestMatch?.score ?? 0) >= 300 {
+                break
+            }
+        }
+        if let matched = bestMatch?.manga {
+            await cache.set(key: cacheKey, manga: matched)
+            return matched
         }
         return nil
     }
@@ -291,6 +280,8 @@ final class ShikimoriMetadataService: MangaMetadataProvider {
             malId: base.malId ?? shikimori.malId,
             anilistId: base.anilistId ?? shikimori.anilistId,
             mangaDexId: base.mangaDexId ?? shikimori.mangaDexId,
+            kitsuId: base.kitsuId ?? shikimori.kitsuId,
+            mangaUpdatesId: base.mangaUpdatesId ?? shikimori.mangaUpdatesId,
             title: resolvedTitle.displayTitle,
             russianTitle: resolvedTitle.russianTitle,
             englishTitle: resolvedTitle.englishTitle,
@@ -315,10 +306,12 @@ final class ShikimoriMetadataService: MangaMetadataProvider {
             tags: (base.tags + shikimori.tags).uniqued(),
             releaseYear: base.releaseYear ?? shikimori.releaseYear,
             status: base.status != .unknown ? base.status : shikimori.status,
-            category: base.source == .mangaDex ? base.category : shikimori.category,
+            category: base.source == .mangaDex ? base.category : (shikimori.category != .manga ? shikimori.category : base.category),
             averageRating: shikimori.averageRating ?? base.averageRating,
             popularityCount: base.popularityCount ?? shikimori.popularityCount,
-            totalChapters: shikimori.totalChapters ?? base.totalChapters,
+            totalChapters: max(shikimori.totalChapters ?? 0, base.totalChapters ?? 0) > 0
+                ? max(shikimori.totalChapters ?? 0, base.totalChapters ?? 0)
+                : nil,
             totalVolumes: shikimori.totalVolumes ?? base.totalVolumes,
             externalLinks: combinedLinks,
             updatedAt: base.updatedAt ?? shikimori.updatedAt
@@ -337,7 +330,7 @@ final class ShikimoriMetadataService: MangaMetadataProvider {
 
         let body = try JSONSerialization.data(withJSONObject: payload)
         let endpoint = Endpoint(
-            host: "shikimori.one",
+            host: "shikimori.io",
             path: "/api/graphql",
             method: .post,
             headers: ["Content-Type": "application/json"],
@@ -376,7 +369,7 @@ final class ShikimoriMetadataService: MangaMetadataProvider {
         }
 
         let endpoint = Endpoint(
-            host: "shikimori.one",
+            host: "shikimori.io",
             path: "/api/mangas",
             queryItems: queryItems
         )
@@ -563,12 +556,12 @@ struct ShikimoriGraphQLMangaDTO: Decodable {
         let posterString = poster?.originalUrl ?? poster?.mainUrl
         let resolvedCover: URL? = posterString.flatMap { raw in
             if raw.hasPrefix("http") { return URL(string: raw) }
-            return URL(string: "https://shikimori.one\(raw)")
+            return URL(string: "https://shikimori.io\(raw)")
         }
 
         var links: [ExternalMangaLink] = []
         if let url, !url.isEmpty {
-            let full = url.hasPrefix("http") ? url : "https://shikimori.one\(url)"
+            let full = url.hasPrefix("http") ? url : "https://shikimori.io\(url)"
             links.append(ExternalMangaLink(siteName: "Shikimori (RU)", url: full, language: "ru"))
         }
 
@@ -637,7 +630,7 @@ struct ShikimoriRESTMangaDTO: Decodable {
         let coverPath = image?.original ?? image?.preview
         let coverURL = coverPath.flatMap { path -> URL? in
             if path.hasPrefix("http") { return URL(string: path) }
-            return URL(string: "https://shikimori.one\(path)")
+            return URL(string: "https://shikimori.io\(path)")
         }
 
         let year: Int? = aired_on.flatMap { str in
@@ -659,7 +652,7 @@ struct ShikimoriRESTMangaDTO: Decodable {
 
         var links: [ExternalMangaLink] = []
         if let url, !url.isEmpty {
-            let full = url.hasPrefix("http") ? url : "https://shikimori.one\(url)"
+            let full = url.hasPrefix("http") ? url : "https://shikimori.io\(url)"
             links.append(ExternalMangaLink(siteName: "Shikimori (RU)", url: full, language: "ru"))
         }
 

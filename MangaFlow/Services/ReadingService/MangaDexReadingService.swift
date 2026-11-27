@@ -61,20 +61,8 @@ final class MangaDexReadingService {
             }
         }
 
-        // Search using English title, Romaji title, original title, Russian title, and primary display title
-        let searchTerms = [manga.englishTitle, manga.romajiTitle, manga.originalTitle, manga.russianTitle, manga.title]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        let uniqueTerms = searchTerms.uniqued()
-
-        let knownTitles = Set(
-            manga.allSearchableTitles
-                .map(RussianCatalogLocalization.normalizeForMatching)
-                .filter { !$0.isEmpty }
-        )
-
-        let targetMalId = manga.malId ?? manga.shikimoriId
-        let targetAniListId = manga.anilistId
+        // Search using all title variants (English, shortened base title, Romaji, original, Russian, native)
+        let uniqueTerms = TitleMatchingHelper.candidateSearchQueries(for: manga)
         let cachePolicy: URLRequest.CachePolicy = bypassCache ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy
 
         var scoredCandidates: [(dto: MangaDexMangaDTO, score: Int)] = []
@@ -102,15 +90,12 @@ final class MangaDexReadingService {
 
                 let score = scoreCandidate(
                     candidate,
+                    target: manga,
                     rankIndex: rankIndex,
-                    knownTitles: knownTitles,
-                    targetMalId: targetMalId,
-                    targetAniListId: targetAniListId,
-                    targetCategory: manga.category,
                     preferredLanguage: preferredLanguage
                 )
 
-                if score > 0 {
+                if score >= 160 {
                     scoredCandidates.append((candidate, score))
                 }
             }
@@ -330,6 +315,34 @@ final class MangaDexReadingService {
         return single.data.attributes.availableTranslatedLanguages ?? []
     }
 
+    /// Lightweight single-request diagnostic check used ONLY when the requested language has 0 open chapters:
+    /// inspects actual open chapters across all languages so stale DMCA-emptied language codes are excluded
+    /// and the UI displays accurate per-language chapter counts (e.g. EN: 4, PT-BR: 44, PL: 26, FR: 7).
+    func fetchOpenChapterCountsByLanguage(mangaDexId: String) async -> [String: Int] {
+        let endpoint = Endpoint(
+            host: "api.mangadex.org",
+            path: "/manga/\(mangaDexId)/feed",
+            queryItems: [
+                URLQueryItem(name: "limit", value: "500"),
+                URLQueryItem(name: "offset", value: "0"),
+                URLQueryItem(name: "contentRating[]", value: "safe"),
+                URLQueryItem(name: "contentRating[]", value: "suggestive"),
+                URLQueryItem(name: "contentRating[]", value: "erotica"),
+                URLQueryItem(name: "contentRating[]", value: "pornographic")
+            ]
+        )
+        guard let feed: MangaDexChapterFeedDTO = try? await httpClient.send(endpoint, decoder: JSONDecoder()) else {
+            return [:]
+        }
+        var counts: [String: Int] = [:]
+        for item in feed.data {
+            if let lang = item.attributes.translatedLanguage?.lowercased(), !lang.isEmpty {
+                counts[lang, default: 0] += 1
+            }
+        }
+        return counts
+    }
+
     func fetchChapterPages(chapterId: String, useDataSaver: Bool) async throws -> [ChapterPage] {
         let endpoint = Endpoint(
             host: "api.mangadex.org",
@@ -358,48 +371,17 @@ final class MangaDexReadingService {
 
     private func scoreCandidate(
         _ candidate: MangaDexMangaDTO,
+        target: Manga,
         rankIndex: Int,
-        knownTitles: Set<String>,
-        targetMalId: Int?,
-        targetAniListId: Int?,
-        targetCategory: MangaCategory,
         preferredLanguage: ContentLanguage
     ) -> Int {
         let candidateDomain = candidate.toDomainManga()
-        var score = 0
-
-        // Highest priority: exact MAL/Shikimori or AniList cross-reference link match
-        if let targetMalId, let candMal = candidateDomain.malId, candMal == targetMalId {
-            score += 1000
-        }
-        if let targetAniListId, let candAni = candidateDomain.anilistId, candAni == targetAniListId {
-            score += 900
-        }
-
-        let candidateNorms = candidateDomain.allSearchableTitles
-            .map(RussianCatalogLocalization.normalizeForMatching)
-            .filter { !$0.isEmpty }
-
-        let isExactTitle = candidateNorms.contains(where: { knownTitles.contains($0) })
-        let isFuzzyTitle = !isExactTitle && knownTitles.contains(where: { known in
-            known.count >= 6 && candidateNorms.contains(where: { $0.count >= 6 && ($0.hasPrefix(known) || known.hasPrefix($0)) })
-        })
-
-        if isExactTitle {
-            score += 260
-        } else if isFuzzyTitle {
-            score += 120
-        } else if score == 0 {
-            return 0
-        }
+        var score = TitleMatchingHelper.matchScore(candidate: candidateDomain, target: target)
+        guard score > 0 else { return 0 }
 
         let langs = candidate.attributes.availableTranslatedLanguages ?? []
         if langs.contains(where: { $0.lowercased() == preferredLanguage.rawValue.lowercased() }) {
             score += 80
-        }
-
-        if candidateDomain.category == targetCategory {
-            score += 30
         }
 
         // Mild popularity rank tie-breaker (results are ordered by followedCount desc)
