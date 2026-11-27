@@ -1,8 +1,22 @@
 import Foundation
 
+actor ShikimoriEnrichmentCache {
+    private var byKey: [String: (manga: Manga, expiresAt: Date)] = [:]
+
+    func get(key: String) -> Manga? {
+        guard let entry = byKey[key], entry.expiresAt > Date() else { return nil }
+        return entry.manga
+    }
+
+    func set(key: String, manga: Manga) {
+        byKey[key] = (manga, Date().addingTimeInterval(900)) // 15-minute TTL
+    }
+}
+
 final class ShikimoriMetadataService: MangaMetadataProvider {
     let sourceKind: MetadataSourceKind = .shikimori
     private let httpClient: HTTPClientProtocol
+    private let cache = ShikimoriEnrichmentCache()
 
     init(httpClient: HTTPClientProtocol = HTTPClient.shared) {
         self.httpClient = httpClient
@@ -38,6 +52,10 @@ final class ShikimoriMetadataService: MangaMetadataProvider {
             variables["kind"] = "manga,manhwa,manhua"
             variables["order"] = "popularity"
             variables["status"] = "ongoing"
+        case .completedClassics:
+            variables["kind"] = "manga,manhwa,manhua"
+            variables["order"] = "ranked"
+            variables["status"] = "released"
         }
 
         return try await executeGraphQLList(variables: variables, page: page, perPage: perPage)
@@ -61,12 +79,11 @@ final class ShikimoriMetadataService: MangaMetadataProvider {
             return response.items
         }
         let wanted = Set(preferredGenres.map { $0.lowercased() })
-        let prioritized = response.items.sorted { lhs, rhs in
+        return response.items.sorted { lhs, rhs in
             let lHits = lhs.genres.filter { wanted.contains($0.lowercased()) }.count
             let rHits = rhs.genres.filter { wanted.contains($0.lowercased()) }.count
             return lHits > rHits
         }
-        return prioritized
     }
 
     func searchManga(
@@ -130,21 +147,53 @@ final class ShikimoriMetadataService: MangaMetadataProvider {
             response = PaginatedMangaResponse(
                 items: filtered,
                 currentPage: response.currentPage,
-                hasNextPage: response.hasNextPage
+                hasNextPage: response.hasNextPage,
+                activeProviders: [.shikimori]
             )
         }
 
         return response
     }
 
-    func fetchMangaDetails(_ manga: Manga) async throws -> Manga {
-        if let shikiId = manga.shikimoriId {
+    /// Batch-fetches Shikimori Russian metadata by MAL/Shikimori IDs in a single GraphQL request!
+    func fetchBatchByIds(_ ids: [Int]) async -> [Int: Manga] {
+        let uniqueIds = ids.uniqued()
+        guard !uniqueIds.isEmpty else { return [:] }
+
+        var result: [Int: Manga] = [:]
+        var missingIds: [Int] = []
+
+        for id in uniqueIds {
+            if let cached = await cache.get(key: "id-\(id)") {
+                result[id] = cached
+            } else {
+                missingIds.append(id)
+            }
+        }
+
+        if !missingIds.isEmpty {
+            let idCSV = missingIds.prefix(30).map(String.init).joined(separator: ",")
             let variables: [String: Any] = [
-                "ids": String(shikiId),
-                "limit": 1
+                "ids": idCSV,
+                "limit": min(missingIds.count, 30)
             ]
-            let result = try await executeGraphQLList(variables: variables, page: 1, perPage: 1)
-            if let found = result.items.first {
+            if let fetched = try? await executeGraphQLList(variables: variables, page: 1, perPage: 30) {
+                for item in fetched.items {
+                    if let sid = item.shikimoriId {
+                        result[sid] = item
+                        await cache.set(key: "id-\(sid)", manga: item)
+                    }
+                }
+            }
+        }
+
+        return result
+    }
+
+    func fetchMangaDetails(_ manga: Manga) async throws -> Manga {
+        if let shikiId = manga.shikimoriId ?? manga.malId {
+            let batch = await fetchBatchByIds([shikiId])
+            if let found = batch[shikiId] {
                 return mergeEnriched(base: manga, shikimori: found)
             }
         }
@@ -157,7 +206,19 @@ final class ShikimoriMetadataService: MangaMetadataProvider {
     }
 
     func findBestRussianMatch(for manga: Manga) async throws -> Manga? {
-        let queries = [manga.russianTitle, manga.originalTitle, manga.romajiTitle, manga.title]
+        if let shikiId = manga.shikimoriId ?? manga.malId {
+            let batch = await fetchBatchByIds([shikiId])
+            if let exact = batch[shikiId] {
+                return exact
+            }
+        }
+
+        let cacheKey = "title-\(RussianCatalogLocalization.normalizeForMatching(manga.originalTitle ?? manga.title))"
+        if let cached = await cache.get(key: cacheKey) {
+            return cached
+        }
+
+        let queries = [manga.russianTitle, manga.englishTitle, manga.originalTitle, manga.romajiTitle, manga.title]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
@@ -181,11 +242,13 @@ final class ShikimoriMetadataService: MangaMetadataProvider {
                     .filter { !$0.isEmpty }
 
                 if candidateNorms.contains(where: { knownNorms.contains($0) }) {
+                    await cache.set(key: cacheKey, manga: candidate)
                     return candidate
                 }
 
                 for known in knownNorms where known.count >= 6 {
                     if candidateNorms.contains(where: { $0.count >= 6 && ($0.hasPrefix(known) || known.hasPrefix($0)) }) {
+                        await cache.set(key: cacheKey, manga: candidate)
                         return candidate
                     }
                 }
@@ -195,7 +258,13 @@ final class ShikimoriMetadataService: MangaMetadataProvider {
     }
 
     func mergeEnriched(base: Manga, shikimori: Manga) -> Manga {
-        let bestRuTitle = shikimori.russianTitle ?? base.russianTitle
+        let resolvedTitle = TitleLocalizationEngine.resolveTitle(
+            russianCandidates: [shikimori.russianTitle, base.russianTitle],
+            englishCandidates: [base.englishTitle, shikimori.englishTitle],
+            romajiTitle: shikimori.romajiTitle ?? base.romajiTitle,
+            originalFallback: base.originalTitle ?? shikimori.originalTitle,
+            nativeTitle: shikimori.nativeTitle ?? base.nativeTitle
+        )
         let bestRuSynopsis: String
         let hasRuSyn: Bool
         if shikimori.hasRussianSynopsis && !shikimori.synopsis.isEmpty {
@@ -209,34 +278,41 @@ final class ShikimoriMetadataService: MangaMetadataProvider {
             hasRuSyn = false
         }
 
+        let bestEnSynopsis = base.englishSynopsis ?? shikimori.englishSynopsis
         let combinedAlts = (shikimori.alternativeTitles + base.alternativeTitles).uniqued()
         let combinedLinks = (base.externalLinks + shikimori.externalLinks).uniqued()
+        let combinedSources = (base.contributingSources + shikimori.contributingSources).uniqued()
 
         return Manga(
             id: base.id,
             source: base.source,
+            contributingSources: combinedSources,
             shikimoriId: shikimori.shikimoriId ?? base.shikimoriId,
+            malId: base.malId ?? shikimori.malId,
             anilistId: base.anilistId ?? shikimori.anilistId,
             mangaDexId: base.mangaDexId ?? shikimori.mangaDexId,
-            title: bestRuTitle ?? base.title,
-            russianTitle: bestRuTitle,
-            originalTitle: base.originalTitle ?? shikimori.originalTitle,
-            romajiTitle: shikimori.romajiTitle ?? base.romajiTitle,
-            nativeTitle: shikimori.nativeTitle ?? base.nativeTitle,
+            title: resolvedTitle.displayTitle,
+            russianTitle: resolvedTitle.russianTitle,
+            englishTitle: resolvedTitle.englishTitle,
+            originalTitle: resolvedTitle.originalTitle,
+            romajiTitle: resolvedTitle.romajiTitle,
+            nativeTitle: resolvedTitle.nativeTitle,
             alternativeTitles: combinedAlts,
             synopsis: bestRuSynopsis,
-            fallbackOriginalSynopsis: base.fallbackOriginalSynopsis ?? shikimori.fallbackOriginalSynopsis,
+            englishSynopsis: bestEnSynopsis,
+            fallbackOriginalSynopsis: bestEnSynopsis ?? base.fallbackOriginalSynopsis ?? shikimori.fallbackOriginalSynopsis,
             hasRussianSynopsis: hasRuSyn,
             availableTranslatedLanguages: base.availableTranslatedLanguages.isEmpty
                 ? shikimori.availableTranslatedLanguages
                 : base.availableTranslatedLanguages,
+            verifiedRussianChapterCount: base.verifiedRussianChapterCount ?? shikimori.verifiedRussianChapterCount,
             russianLicensors: shikimori.russianLicensors.isEmpty ? base.russianLicensors : shikimori.russianLicensors,
             coverURL: base.coverURL ?? shikimori.coverURL,
             bannerURL: base.bannerURL ?? shikimori.bannerURL,
-            authors: !shikimori.authors.isEmpty ? shikimori.authors : base.authors,
-            artists: !shikimori.artists.isEmpty ? shikimori.artists : base.artists,
+            authors: TitleLocalizationEngine.preferLocalizedCreators(primary: shikimori.authors, secondary: base.authors),
+            artists: TitleLocalizationEngine.preferLocalizedCreators(primary: shikimori.artists, secondary: base.artists),
             genres: !shikimori.genres.isEmpty ? shikimori.genres : base.genres,
-            tags: base.tags,
+            tags: (base.tags + shikimori.tags).uniqued(),
             releaseYear: base.releaseYear ?? shikimori.releaseYear,
             status: base.status != .unknown ? base.status : shikimori.status,
             category: base.source == .mangaDex ? base.category : shikimori.category,
@@ -275,7 +351,8 @@ final class ShikimoriMetadataService: MangaMetadataProvider {
             return PaginatedMangaResponse(
                 items: items,
                 currentPage: page,
-                hasNextPage: items.count >= perPage
+                hasNextPage: items.count >= perPage,
+                activeProviders: [.shikimori]
             )
         } catch let error as NetworkError where !error.isOfflineError {
             return try await executeRESTFallback(variables: variables, page: page, perPage: perPage)
@@ -308,7 +385,8 @@ final class ShikimoriMetadataService: MangaMetadataProvider {
         return PaginatedMangaResponse(
             items: items,
             currentPage: page,
-            hasNextPage: items.count >= perPage
+            hasNextPage: items.count >= perPage,
+            activeProviders: [.shikimori]
         )
     }
 
@@ -434,18 +512,23 @@ struct ShikimoriGraphQLMangaDTO: Decodable {
 
     func toDomainManga() -> Manga {
         let intId = Int(id)
-        let ruTitle = [licenseNameRu, russian]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first(where: { !$0.isEmpty })
+        let cleanSynonyms = synonyms ?? []
+        let resolvedTitles = TitleLocalizationEngine.resolveTitle(
+            russianCandidates: [licenseNameRu, russian] + cleanSynonyms.filter { TitleLocalizationEngine.isVerifiedRussianText($0) }.map(Optional.some),
+            englishCandidates: [english] + cleanSynonyms.map(Optional.some),
+            romajiTitle: name,
+            originalFallback: name,
+            nativeTitle: japanese
+        )
 
         var alts: [String] = []
         if let licenseNameRu, !licenseNameRu.isEmpty { alts.append(licenseNameRu) }
         if let russian, !russian.isEmpty, russian != licenseNameRu { alts.append(russian) }
         if let english, !english.isEmpty { alts.append(english) }
-        alts.append(contentsOf: synonyms ?? [])
+        alts.append(contentsOf: cleanSynonyms)
 
         let cleanedDesc = HTMLSanitizer.clean(description)
-        let hasRuDesc = !cleanedDesc.isEmpty && RussianCatalogLocalization.containsCyrillic(cleanedDesc)
+        let hasRuDesc = !cleanedDesc.isEmpty && TitleLocalizationEngine.isVerifiedRussianText(cleanedDesc)
 
         var authors: [String] = []
         var artists: [String] = []
@@ -492,16 +575,20 @@ struct ShikimoriGraphQLMangaDTO: Decodable {
         return Manga(
             id: "shikimori-\(id)",
             source: .shikimori,
+            contributingSources: [.shikimori],
             shikimoriId: intId,
+            malId: intId,
             anilistId: nil,
             mangaDexId: nil,
-            title: ruTitle ?? name,
-            russianTitle: ruTitle,
-            originalTitle: english ?? name,
-            romajiTitle: name,
-            nativeTitle: japanese,
-            alternativeTitles: alts,
+            title: resolvedTitles.displayTitle,
+            russianTitle: resolvedTitles.russianTitle,
+            englishTitle: resolvedTitles.englishTitle,
+            originalTitle: resolvedTitles.originalTitle,
+            romajiTitle: resolvedTitles.romajiTitle,
+            nativeTitle: resolvedTitles.nativeTitle,
+            alternativeTitles: alts.uniqued(),
             synopsis: hasRuDesc ? cleanedDesc : "",
+            englishSynopsis: nil,
             fallbackOriginalSynopsis: hasRuDesc ? nil : (cleanedDesc.isEmpty ? nil : cleanedDesc),
             hasRussianSynopsis: hasRuDesc,
             availableTranslatedLanguages: [],
@@ -579,7 +666,9 @@ struct ShikimoriRESTMangaDTO: Decodable {
         return Manga(
             id: "shikimori-\(id)",
             source: .shikimori,
+            contributingSources: [.shikimori],
             shikimoriId: id,
+            malId: id,
             title: cleanRu ?? name,
             russianTitle: cleanRu,
             originalTitle: name,

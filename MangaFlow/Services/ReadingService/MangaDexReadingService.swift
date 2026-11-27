@@ -6,16 +6,36 @@ struct ResolvedMangaDexEntry {
     let availableLanguages: [String]
 }
 
+struct MangaDexChapterFetchResult {
+    let chapters: [Chapter]
+    let providerReportedTotal: Int
+    let pagesFetched: Int
+    let failedPageCount: Int
+    let isTruncatedByProviderLimit: Bool
+}
+
 final class MangaDexReadingService {
     private let httpClient: HTTPClientProtocol
+    private let pageSize: Int
+    private let maxOffsetWindow: Int
+    private let interPageDelayNanoseconds: UInt64
 
-    init(httpClient: HTTPClientProtocol = HTTPClient.shared) {
+    init(
+        httpClient: HTTPClientProtocol = HTTPClient.shared,
+        pageSize: Int = 500,
+        maxOffsetWindow: Int = 10_000,
+        interPageDelayNanoseconds: UInt64 = 180_000_000
+    ) {
         self.httpClient = httpClient
+        self.pageSize = max(1, min(pageSize, 500))
+        self.maxOffsetWindow = max(self.pageSize, maxOffsetWindow)
+        self.interPageDelayNanoseconds = interPageDelayNanoseconds
     }
 
     func resolveMangaDexEntry(
         for manga: Manga,
-        preferredLanguage: ContentLanguage = .russian
+        preferredLanguage: ContentLanguage = .russian,
+        bypassCache: Bool = false
     ) async throws -> ResolvedMangaDexEntry? {
         if let existing = manga.mangaDexId, !existing.isEmpty {
             return ResolvedMangaDexEntry(
@@ -41,8 +61,8 @@ final class MangaDexReadingService {
             }
         }
 
-        // Search using Russian title, original title, and Romaji title
-        let searchTerms = [manga.russianTitle, manga.originalTitle, manga.romajiTitle, manga.title]
+        // Search using English title, Romaji title, original title, Russian title, and primary display title
+        let searchTerms = [manga.englishTitle, manga.romajiTitle, manga.originalTitle, manga.russianTitle, manga.title]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         let uniqueTerms = searchTerms.uniqued()
@@ -53,46 +73,55 @@ final class MangaDexReadingService {
                 .filter { !$0.isEmpty }
         )
 
-        var matchedCandidates: [(dto: MangaDexMangaDTO, hasPreferredLang: Bool)] = []
+        let targetMalId = manga.malId ?? manga.shikimoriId
+        let targetAniListId = manga.anilistId
+        let cachePolicy: URLRequest.CachePolicy = bypassCache ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy
 
-        for term in uniqueTerms.prefix(3) {
+        var scoredCandidates: [(dto: MangaDexMangaDTO, score: Int)] = []
+        var seenCandidateIds: Set<String> = []
+
+        for term in uniqueTerms.prefix(4) {
             let endpoint = Endpoint(
                 host: "api.mangadex.org",
                 path: "/manga",
                 queryItems: [
                     URLQueryItem(name: "title", value: term),
-                    URLQueryItem(name: "limit", value: "8"),
+                    URLQueryItem(name: "limit", value: "15"),
                     URLQueryItem(name: "contentRating[]", value: "safe"),
-                    URLQueryItem(name: "contentRating[]", value: "suggestive")
-                ]
+                    URLQueryItem(name: "contentRating[]", value: "suggestive"),
+                    URLQueryItem(name: "contentRating[]", value: "erotica"),
+                    URLQueryItem(name: "order[followedCount]", value: "desc")
+                ],
+                cachePolicy: cachePolicy
             )
 
             let list: MangaDexListEnvelope = try await httpClient.send(endpoint, decoder: JSONDecoder())
-            for candidate in list.data {
-                let candidateDomain = candidate.toDomainManga()
-                let candidateNorms = candidateDomain.allSearchableTitles
-                    .map(RussianCatalogLocalization.normalizeForMatching)
-                    .filter { !$0.isEmpty }
+            for (rankIndex, candidate) in list.data.enumerated() {
+                guard !seenCandidateIds.contains(candidate.id) else { continue }
+                seenCandidateIds.insert(candidate.id)
 
-                let isExact = candidateNorms.contains(where: { knownTitles.contains($0) })
-                let isFuzzy = !isExact && knownTitles.contains(where: { known in
-                    known.count >= 6 && candidateNorms.contains(where: { $0.count >= 6 && ($0.hasPrefix(known) || known.hasPrefix($0)) })
-                })
+                let score = scoreCandidate(
+                    candidate,
+                    rankIndex: rankIndex,
+                    knownTitles: knownTitles,
+                    targetMalId: targetMalId,
+                    targetAniListId: targetAniListId,
+                    targetCategory: manga.category,
+                    preferredLanguage: preferredLanguage
+                )
 
-                if isExact || isFuzzy {
-                    let langs = candidate.attributes.availableTranslatedLanguages ?? []
-                    let hasTargetLang = langs.contains(where: { $0.lowercased() == preferredLanguage.rawValue })
-                    matchedCandidates.append((candidate, hasTargetLang))
+                if score > 0 {
+                    scoredCandidates.append((candidate, score))
                 }
             }
 
-            if matchedCandidates.contains(where: \.hasPreferredLang) {
+            // Stop early on exact cross-provider ID match (MAL/Shikimori or AniList)
+            if scoredCandidates.contains(where: { $0.score >= 900 }) {
                 break
             }
         }
 
-        // Prioritize candidates that actually carry the requested language (e.g. Russian "ru")
-        if let best = matchedCandidates.sorted(by: { $0.hasPreferredLang && !$1.hasPreferredLang }).first {
+        if let best = scoredCandidates.sorted(by: { $0.score > $1.score }).first {
             let display = best.dto.attributes.title?.russianValue
                 ?? (best.dto.attributes.altTitles ?? []).compactMap(\.russianValue).first
                 ?? best.dto.attributes.title?.originalOrFallbackValue
@@ -107,23 +136,187 @@ final class MangaDexReadingService {
         return nil
     }
 
-    /// Strictly fetches chapters ONLY in `language` (e.g. `ru`).
-    /// Never substitutes English or any other language when Russian is requested.
+    /// Strictly fetches ALL chapters in `language` (e.g. `ru`) across every available page and translation group.
+    /// Never substitutes English or another language when Russian is requested.
     func fetchChapters(
         mangaId: String,
         mangaDexId: String,
-        language: ContentLanguage
+        language: ContentLanguage,
+        bypassCache: Bool = false
     ) async throws -> [Chapter] {
-        let chapters = try await requestChapterFeed(
+        let result = try await fetchAllChaptersWithMetadata(
             mangaId: mangaId,
             mangaDexId: mangaDexId,
-            languageCode: language.rawValue
+            language: language,
+            bypassCache: bypassCache,
+            onProgress: nil
         )
-        // Strict verification: retain only chapters matching the requested language code
-        let strictlyFiltered = chapters.filter {
-            $0.languageCode.lowercased() == language.rawValue.lowercased()
+        return result.chapters
+    }
+
+    /// Performs complete paginated retrieval of the entire available chapter feed for `language`,
+    /// iterating sequentially with polite rate-limit pacing and page-level retries until all pages are retrieved.
+    /// Never caps at 2,000 chapters and never silently swallows failed pages.
+    func fetchAllChaptersWithMetadata(
+        mangaId: String,
+        mangaDexId: String,
+        language: ContentLanguage,
+        bypassCache: Bool = false,
+        onProgress: (@Sendable (_ loaded: Int, _ total: Int) -> Void)? = nil
+    ) async throws -> MangaDexChapterFetchResult {
+        let languageCode = language.rawValue
+        let cachePolicy: URLRequest.CachePolicy = bypassCache ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy
+
+        // Page 1 (ascending chapter order)
+        let firstPage = try await fetchFeedPage(
+            mangaId: mangaId,
+            mangaDexId: mangaDexId,
+            languageCode: languageCode,
+            offset: 0,
+            limit: pageSize,
+            descending: false,
+            cachePolicy: cachePolicy
+        )
+
+        var collectedById: [String: Chapter] = [:]
+        var orderedIds: [String] = []
+
+        func ingest(_ batch: [Chapter]) {
+            for chapter in batch {
+                if collectedById[chapter.id] == nil {
+                    orderedIds.append(chapter.id)
+                }
+                collectedById[chapter.id] = chapter
+            }
         }
-        return sortPreservingOrderAndTranslations(strictlyFiltered)
+
+        ingest(firstPage.chapters)
+
+        let reportedTotal = max(firstPage.total, firstPage.chapters.count)
+        var pagesFetched = 1
+        var failedPageCount = 0
+
+        onProgress?(collectedById.count, reportedTotal)
+
+        // Paginate ALL remaining ascending pages up to MangaDex's offset window (10,000)
+        let ascendingLimit = min(reportedTotal, maxOffsetWindow)
+        var nextOffset = firstPage.chapters.isEmpty ? ascendingLimit : firstPage.chapters.count
+
+        while nextOffset < ascendingLimit {
+            try Task.checkCancellation()
+
+            if interPageDelayNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: interPageDelayNanoseconds)
+            }
+
+            let effectiveLimit = min(pageSize, maxOffsetWindow - nextOffset)
+            guard effectiveLimit > 0 else { break }
+
+            if let page = await fetchFeedPageWithRetry(
+                mangaId: mangaId,
+                mangaDexId: mangaDexId,
+                languageCode: languageCode,
+                offset: nextOffset,
+                limit: effectiveLimit,
+                descending: false,
+                cachePolicy: cachePolicy
+            ) {
+                pagesFetched += 1
+                if page.chapters.isEmpty {
+                    break
+                }
+                ingest(page.chapters)
+                onProgress?(collectedById.count, reportedTotal)
+                nextOffset += page.chapters.count
+            } else {
+                failedPageCount += 1
+                nextOffset += effectiveLimit
+            }
+        }
+
+        // Ultra-large series (> 10,000 raw releases): sweep descending from the newest end
+        // so recent chapters beyond offset 10,000 are ALSO retrieved and merged cleanly by ID.
+        var isTruncatedByProviderLimit = false
+        if reportedTotal > maxOffsetWindow {
+            let overflowCount = reportedTotal - maxOffsetWindow
+            let descendingTarget = min(overflowCount, maxOffsetWindow)
+            isTruncatedByProviderLimit = reportedTotal > (maxOffsetWindow * 2)
+
+            var descOffset = 0
+            while descOffset < descendingTarget {
+                try Task.checkCancellation()
+
+                if interPageDelayNanoseconds > 0 {
+                    try? await Task.sleep(nanoseconds: interPageDelayNanoseconds)
+                }
+
+                let effectiveLimit = min(pageSize, maxOffsetWindow - descOffset)
+                guard effectiveLimit > 0 else { break }
+
+                if let page = await fetchFeedPageWithRetry(
+                    mangaId: mangaId,
+                    mangaDexId: mangaDexId,
+                    languageCode: languageCode,
+                    offset: descOffset,
+                    limit: effectiveLimit,
+                    descending: true,
+                    cachePolicy: cachePolicy
+                ) {
+                    pagesFetched += 1
+                    if page.chapters.isEmpty {
+                        break
+                    }
+                    ingest(page.chapters)
+                    onProgress?(collectedById.count, reportedTotal)
+                    descOffset += page.chapters.count
+                } else {
+                    failedPageCount += 1
+                    descOffset += effectiveLimit
+                }
+            }
+        }
+
+        let allItems = orderedIds.compactMap { collectedById[$0] }
+
+        // Strict verification: retain only chapters matching the requested language code
+        let strictlyFiltered = allItems.filter {
+            $0.languageCode.lowercased() == languageCode.lowercased()
+        }
+
+        return MangaDexChapterFetchResult(
+            chapters: sortPreservingOrderAndTranslations(strictlyFiltered),
+            providerReportedTotal: reportedTotal,
+            pagesFetched: pagesFetched,
+            failedPageCount: failedPageCount,
+            isTruncatedByProviderLimit: isTruncatedByProviderLimit
+        )
+    }
+
+    /// Lightweight diagnostic check used ONLY when the open feed returns 0 chapters:
+    /// checks if the provider holds removed/DMCA-unavailable chapters in the requested language.
+    func fetchUnavailableChapterCount(
+        mangaDexId: String,
+        language: ContentLanguage
+    ) async -> Int {
+        let endpoint = Endpoint(
+            host: "api.mangadex.org",
+            path: "/manga/\(mangaDexId)/feed",
+            queryItems: [
+                URLQueryItem(name: "limit", value: "1"),
+                URLQueryItem(name: "offset", value: "0"),
+                URLQueryItem(name: "translatedLanguage[]", value: language.rawValue),
+                URLQueryItem(name: "contentRating[]", value: "safe"),
+                URLQueryItem(name: "contentRating[]", value: "suggestive"),
+                URLQueryItem(name: "contentRating[]", value: "erotica"),
+                URLQueryItem(name: "contentRating[]", value: "pornographic"),
+                URLQueryItem(name: "includeUnavailable", value: "1")
+            ],
+            cachePolicy: .reloadIgnoringLocalCacheData
+        )
+        guard let feed: MangaDexChapterFeedDTO = try? await httpClient.send(endpoint, decoder: JSONDecoder()) else {
+            return 0
+        }
+        return feed.total ?? feed.data.count
     }
 
     func fetchAvailableLanguagesForManga(mangaDexId: String) async -> [String] {
@@ -161,42 +354,121 @@ final class MangaDexReadingService {
         }
     }
 
-    private func requestChapterFeed(
-        mangaId: String,
-        mangaDexId: String,
-        languageCode: String
-    ) async throws -> [Chapter] {
-        var allItems: [Chapter] = []
-        var offset = 0
-        let limit = 100
-        var keepFetching = true
+    // MARK: - Private Pagination & Resolver Scoring Helpers
 
-        while keepFetching && offset < 500 {
-            let endpoint = Endpoint(
-                host: "api.mangadex.org",
-                path: "/manga/\(mangaDexId)/feed",
-                queryItems: [
-                    URLQueryItem(name: "limit", value: String(limit)),
-                    URLQueryItem(name: "offset", value: String(offset)),
-                    URLQueryItem(name: "translatedLanguage[]", value: languageCode),
-                    URLQueryItem(name: "contentRating[]", value: "safe"),
-                    URLQueryItem(name: "contentRating[]", value: "suggestive"),
-                    URLQueryItem(name: "order[volume]", value: "asc"),
-                    URLQueryItem(name: "order[chapter]", value: "asc"),
-                    URLQueryItem(name: "includes[]", value: "scanlation_group")
-                ]
-            )
+    private func scoreCandidate(
+        _ candidate: MangaDexMangaDTO,
+        rankIndex: Int,
+        knownTitles: Set<String>,
+        targetMalId: Int?,
+        targetAniListId: Int?,
+        targetCategory: MangaCategory,
+        preferredLanguage: ContentLanguage
+    ) -> Int {
+        let candidateDomain = candidate.toDomainManga()
+        var score = 0
 
-            let feed: MangaDexChapterFeedDTO = try await httpClient.send(endpoint, decoder: JSONDecoder())
-            let batch = feed.data.map { $0.toDomainChapter(mangaId: mangaId) }
-            allItems.append(contentsOf: batch)
-
-            let total = feed.total ?? batch.count
-            offset += limit
-            keepFetching = offset < total && !batch.isEmpty
+        // Highest priority: exact MAL/Shikimori or AniList cross-reference link match
+        if let targetMalId, let candMal = candidateDomain.malId, candMal == targetMalId {
+            score += 1000
+        }
+        if let targetAniListId, let candAni = candidateDomain.anilistId, candAni == targetAniListId {
+            score += 900
         }
 
-        return allItems
+        let candidateNorms = candidateDomain.allSearchableTitles
+            .map(RussianCatalogLocalization.normalizeForMatching)
+            .filter { !$0.isEmpty }
+
+        let isExactTitle = candidateNorms.contains(where: { knownTitles.contains($0) })
+        let isFuzzyTitle = !isExactTitle && knownTitles.contains(where: { known in
+            known.count >= 6 && candidateNorms.contains(where: { $0.count >= 6 && ($0.hasPrefix(known) || known.hasPrefix($0)) })
+        })
+
+        if isExactTitle {
+            score += 260
+        } else if isFuzzyTitle {
+            score += 120
+        } else if score == 0 {
+            return 0
+        }
+
+        let langs = candidate.attributes.availableTranslatedLanguages ?? []
+        if langs.contains(where: { $0.lowercased() == preferredLanguage.rawValue.lowercased() }) {
+            score += 80
+        }
+
+        if candidateDomain.category == targetCategory {
+            score += 30
+        }
+
+        // Mild popularity rank tie-breaker (results are ordered by followedCount desc)
+        score += max(0, 15 - rankIndex)
+        return score
+    }
+
+    private func fetchFeedPageWithRetry(
+        mangaId: String,
+        mangaDexId: String,
+        languageCode: String,
+        offset: Int,
+        limit: Int,
+        descending: Bool,
+        cachePolicy: URLRequest.CachePolicy
+    ) async -> (chapters: [Chapter], total: Int)? {
+        let maxAttempts = 3
+        for attempt in 1...maxAttempts {
+            do {
+                return try await fetchFeedPage(
+                    mangaId: mangaId,
+                    mangaDexId: mangaDexId,
+                    languageCode: languageCode,
+                    offset: offset,
+                    limit: limit,
+                    descending: descending,
+                    cachePolicy: cachePolicy
+                )
+            } catch {
+                if attempt < maxAttempts {
+                    let waitNs = UInt64(attempt) * 850_000_000
+                    try? await Task.sleep(nanoseconds: waitNs)
+                }
+            }
+        }
+        return nil
+    }
+
+    private func fetchFeedPage(
+        mangaId: String,
+        mangaDexId: String,
+        languageCode: String,
+        offset: Int,
+        limit: Int,
+        descending: Bool,
+        cachePolicy: URLRequest.CachePolicy
+    ) async throws -> (chapters: [Chapter], total: Int) {
+        let orderDir = descending ? "desc" : "asc"
+        let endpoint = Endpoint(
+            host: "api.mangadex.org",
+            path: "/manga/\(mangaDexId)/feed",
+            queryItems: [
+                URLQueryItem(name: "limit", value: String(limit)),
+                URLQueryItem(name: "offset", value: String(offset)),
+                URLQueryItem(name: "translatedLanguage[]", value: languageCode),
+                URLQueryItem(name: "contentRating[]", value: "safe"),
+                URLQueryItem(name: "contentRating[]", value: "suggestive"),
+                URLQueryItem(name: "contentRating[]", value: "erotica"),
+                URLQueryItem(name: "contentRating[]", value: "pornographic"),
+                URLQueryItem(name: "order[chapter]", value: orderDir),
+                URLQueryItem(name: "order[volume]", value: orderDir),
+                URLQueryItem(name: "includes[]", value: "scanlation_group")
+            ],
+            cachePolicy: cachePolicy
+        )
+
+        let feed: MangaDexChapterFeedDTO = try await httpClient.send(endpoint, decoder: JSONDecoder())
+        let batch = feed.data.map { $0.toDomainChapter(mangaId: mangaId) }
+        return (batch, feed.total ?? batch.count)
     }
 
     /// Preserves exact chapter order AND keeps distinct translation group releases in deterministic order.
@@ -251,11 +523,15 @@ struct MangaDexChapterFeedDTO: Decodable {
         let relationships: [RelationshipDTO]?
 
         func toDomainChapter(mangaId: String) -> Chapter {
-            let chText = attributes.chapter ?? ""
-            let numeric = Double(chText)
+            let chText = (attributes.chapter ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let parsedNumber = ChapterDeduplicationEngine.parseChapterNumber(chText, numericFallback: Double(chText))
+            let numeric = parsedNumber.sortValue
 
-            let groupNames: [String] = (relationships ?? [])
-                .filter { $0.type == "scanlation_group" }
+            let groupRelationships = (relationships ?? []).filter { $0.type == "scanlation_group" }
+            let groupIds = groupRelationships.map(\.id).sorted()
+            let joinedGroupId = groupIds.isEmpty ? nil : groupIds.joined(separator: "+")
+
+            let groupNames: [String] = groupRelationships
                 .compactMap { $0.attributes?.name?.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
             let joinedGroups = groupNames.isEmpty ? nil : groupNames.joined(separator: " & ")
@@ -263,21 +539,26 @@ struct MangaDexChapterFeedDTO: Decodable {
             let extURL = attributes.externalUrl.flatMap(URL.init(string:))
 
             let delivery: ChapterDeliveryKind
+            let sourceKind: ChapterContentSource
             if extURL != nil && (attributes.pages ?? 0) == 0 {
                 delivery = .externalOfficialURL
+                sourceKind = .externalOfficial
             } else {
                 delivery = .hostedPages
+                sourceKind = .mangaDex
             }
 
             return Chapter(
                 id: "mdch-\(id)",
                 mangaId: mangaId,
                 providerId: id,
+                contentSource: sourceKind,
                 number: numeric,
                 numberText: chText,
-                volumeText: attributes.volume,
-                title: attributes.title,
+                volumeText: attributes.volume?.trimmingCharacters(in: .whitespacesAndNewlines),
+                title: attributes.title?.trimmingCharacters(in: .whitespacesAndNewlines),
                 languageCode: attributes.translatedLanguage ?? "ru",
+                translationGroupId: joinedGroupId,
                 scanlationGroup: joinedGroups,
                 publishedAt: DateFormatters.parseISO8601(attributes.publishAt),
                 pageCount: attributes.pages,

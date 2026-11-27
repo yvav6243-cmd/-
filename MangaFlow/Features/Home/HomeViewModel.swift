@@ -4,9 +4,11 @@ import Observation
 @MainActor
 @Observable
 final class HomeViewModel {
+    var topRatedTitles: [Manga] = []
     var trendingManga: [Manga] = []
     var popularManhwa: [Manga] = []
     var popularManhua: [Manga] = []
+    var completedClassics: [Manga] = []
     var recommendedTitles: [Manga] = []
     var recentlyUpdatedTitles: [Manga] = []
 
@@ -18,6 +20,12 @@ final class HomeViewModel {
 
     init(mangaService: CompositeMangaService) {
         self.mangaService = mangaService
+    }
+
+    var spotlightManga: Manga? {
+        topRatedTitles.first(where: { $0.hasRussianTitle && $0.coverURL != nil })
+            ?? trendingManga.first(where: { $0.hasRussianTitle && $0.coverURL != nil })
+            ?? popularManhwa.first
     }
 
     func loadIfNeeded(
@@ -39,6 +47,13 @@ final class HomeViewModel {
         errorMessage = nil
 
         do {
+            async let topRatedTask = mangaService.fetchDiscoverySection(
+                .topRated,
+                preferredSource: preferredSource,
+                language: language,
+                page: 1,
+                perPage: 12
+            )
             async let trendingTask = mangaService.fetchDiscoverySection(
                 .trendingManga,
                 preferredSource: preferredSource,
@@ -60,6 +75,13 @@ final class HomeViewModel {
                 page: 1,
                 perPage: 10
             )
+            async let completedTask = mangaService.fetchDiscoverySection(
+                .completedClassics,
+                preferredSource: preferredSource,
+                language: language,
+                page: 1,
+                perPage: 12
+            )
             async let recommendedTask = mangaService.fetchRecommendations(
                 preferredGenres: favoriteGenres,
                 preferredSource: preferredSource,
@@ -75,17 +97,21 @@ final class HomeViewModel {
                 perPage: 12
             )
 
-            let (trending, manhwa, manhua, recommended, recent) = try await (
+            let (topRated, trending, manhwa, manhua, completed, recommended, recent) = try await (
+                topRatedTask,
                 trendingTask,
                 manhwaTask,
                 manhuaTask,
+                completedTask,
                 recommendedTask,
                 recentTask
             )
 
+            self.topRatedTitles = topRated.items
             self.trendingManga = trending.items
             self.popularManhwa = manhwa.items
             self.popularManhua = manhua.items
+            self.completedClassics = completed.items
             self.recommendedTitles = recommended
             self.recentlyUpdatedTitles = recent.items
             self.lastLoadedLanguage = language

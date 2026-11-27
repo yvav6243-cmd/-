@@ -112,10 +112,25 @@ struct ProfileView: View {
                             Text(provider.displayName).tag(provider)
                         }
                     }
+
+                    HStack {
+                        Text("Подключённые базы")
+                        Spacer()
+                        Text("Shikimori • MangaDex • AniList • MAL")
+                            .font(.mfMicro)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if !prefs.recentSearchQueries.isEmpty {
+                        Button("Очистить историю поиска (\(prefs.recentSearchQueries.count))") {
+                            prefs.clearSearchHistory()
+                            statusBannerMessage = "История поисковых запросов очищена."
+                        }
+                    }
                 } header: {
-                    Text("Язык контента и источники")
+                    Text("Язык контента и мульти-поиск")
                 } footer: {
-                    Text("По умолчанию приоритет отдаётся русским названиям, описаниям и главам на русском языке. Английские главы автоматически не подставляются.")
+                    Text("Поиск объединяет 4 источника метаданных с приоритетом русских названий, описаний и глав на русском языке. Английские главы автоматически не подставляются.")
                 }
 
                 Section("Оформление") {
@@ -217,9 +232,9 @@ struct ProfileView: View {
 
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("MangaFlow v1.1 (RU)")
+                        Text("MangaFlow v1.2 (iOS 27 • RU)")
                             .font(.mfSubtitle)
-                        Text("Русскоязычные метаданные и главы на базе открытых API Shikimori и MangaDex v5. Все данные хранятся локально в SwiftData без регистрации.")
+                        Text("Мульти-поиск по Shikimori, MangaDex v5, AniList и MyAnimeList (Jikan). Все данные библиотеки и прогресс хранятся локально в SwiftData без регистрации.")
                             .font(.mfMicro)
                             .foregroundStyle(.secondary)
                     }

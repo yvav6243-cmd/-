@@ -17,17 +17,22 @@ struct DiscoverFilterSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Язык перевода (по умолчанию — Русский)") {
-                    Picker("Язык глав", selection: $filters.language) {
+                Section {
+                    Picker("Язык перевода", selection: $filters.language) {
                         ForEach(ContentLanguage.allCases) { lang in
                             Text(lang.displayName).tag(lang)
                         }
                     }
 
-                    Toggle(
-                        "Только с доступными главами (\(filters.language.shortBadge))",
-                        isOn: $filters.requireTranslatedChapters
-                    )
+                    Picker("Доступность глав", selection: $filters.availabilityFilter) {
+                        ForEach(TranslationAvailabilityFilter.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                } header: {
+                    Text("Язык и статус перевода")
+                } footer: {
+                    Text("По умолчанию используется русский язык (RU). Поиск охватывает Shikimori, MangaDex, AniList и MyAnimeList без автоматической подмены английскими главами.")
                 }
 
                 Section("Сортировка") {
@@ -106,18 +111,15 @@ struct DiscoverFilterSheet: View {
                                     .foregroundStyle(isSelected ? .white : .primary)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
-                                    .background(
-                                        isSelected ? Color.accentColor : Color.secondary.opacity(0.14),
-                                        in: Capsule(style: .continuous)
-                                    )
+                                    .ios27Chip(isSelected: isSelected)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.liquidGlassPress)
                         }
                     }
                     .padding(.vertical, 4)
                 }
             }
-            .navigationTitle("Фильтры и язык")
+            .navigationTitle("Фильтры и источники")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {

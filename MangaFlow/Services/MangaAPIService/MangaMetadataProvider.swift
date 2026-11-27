@@ -6,6 +6,7 @@ enum DiscoveryFeedSection: String, CaseIterable {
     case popularManhua
     case topRated
     case recentlyUpdated
+    case completedClassics
 }
 
 protocol MangaMetadataProvider {

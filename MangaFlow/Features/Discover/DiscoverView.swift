@@ -15,12 +15,16 @@ struct DiscoverView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if let vm = viewModel {
-                    discoverContent(vm: vm)
-                } else {
-                    ProgressView()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ZStack {
+                AdaptiveAppCanvas(accent: container.preferences.accentPalette.color)
+
+                Group {
+                    if let vm = viewModel {
+                        discoverContent(vm: vm)
+                    } else {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
             }
             .navigationTitle("Обзор")
@@ -54,10 +58,32 @@ struct DiscoverView: View {
                 languageAndCategoryBar(vm: vm)
                 genreChipsStrip(vm: vm)
 
+                if vm.filters.query.isEmpty && !container.preferences.recentSearchQueries.isEmpty {
+                    recentSearchesStrip(vm: vm)
+                }
+
+                if !vm.activeProviders.isEmpty && !vm.results.isEmpty {
+                    ProviderAttributionBar(
+                        providers: vm.activeProviders,
+                        resultCount: vm.results.count
+                    )
+                    .padding(.horizontal, DesignTokens.Spacing.md)
+                }
+
                 if vm.isLoading && vm.results.isEmpty {
-                    ProgressView("Поиск по русскоязычному каталогу…")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 64)
+                    VStack(spacing: 12) {
+                        ProgressView()
+                            .controlSize(.regular)
+                        Text(
+                            vm.filters.query.isEmpty
+                                ? "Загрузка русскоязычного каталога…"
+                                : "Поиск по Shikimori, MangaDex, AniList и MAL…"
+                        )
+                        .font(.mfCaption)
+                        .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 64)
                 } else if let error = vm.errorMessage, vm.results.isEmpty {
                     ErrorStateView(message: error) {
                         vm.applyFiltersImmediately(preferredSource: container.preferences.preferredMetadataSource)
@@ -66,18 +92,18 @@ struct DiscoverView: View {
                 } else if vm.results.isEmpty {
                     EmptyStateView(
                         icon: "magnifyingglass",
-                        title: vm.filters.requireTranslatedChapters
+                        title: vm.filters.availabilityFilter == .withTranslatedChapters
                             ? "Нет тайтлов с главами на выбранном языке"
                             : "Ничего не найдено",
-                        message: vm.filters.requireTranslatedChapters
-                            ? "По запросу не найдено открытых глав на языке «\(vm.filters.language.displayName)». Вы можете посмотреть карточки тайтлов в каталоге без переведённых глав или сбросить фильтры."
-                            : "Попробуйте ввести русское, оригинальное или альтернативное название либо измените параметры фильтра.",
-                        actionTitle: vm.filters.requireTranslatedChapters
-                            ? "Показать весь каталог (вкл. без глав)"
+                        message: vm.filters.availabilityFilter == .withTranslatedChapters
+                            ? "В открытых источниках не найдено глав на языке «\(vm.filters.language.displayName)» по этому запросу. Переключите на «Все источники», чтобы найти тайтл по 4 базам и проверить статус перевода."
+                            : "Попробуйте русское, оригинальное или альтернативное название либо сбросьте активные фильтры.",
+                        actionTitle: vm.filters.availabilityFilter == .withTranslatedChapters
+                            ? "Искать по всем 4 источникам"
                             : "Сбросить фильтры",
                         action: {
-                            if vm.filters.requireTranslatedChapters {
-                                vm.filters.requireTranslatedChapters = false
+                            if vm.filters.availabilityFilter == .withTranslatedChapters {
+                                vm.filters.availabilityFilter = .allCatalog
                             } else {
                                 vm.filters.reset()
                                 vm.filters.query = ""
@@ -92,7 +118,7 @@ struct DiscoverView: View {
                                 NavigationLink(value: manga) {
                                     MangaRowCard(manga: manga, savedRecord: savedById[manga.id])
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.liquidGlassPress)
                                 .onAppear {
                                     Task {
                                         await vm.loadMoreIfNeeded(
@@ -114,7 +140,7 @@ struct DiscoverView: View {
                                 NavigationLink(value: manga) {
                                     MangaPosterCard(manga: manga, savedRecord: savedById[manga.id])
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.liquidGlassPress)
                                 .onAppear {
                                     Task {
                                         await vm.loadMoreIfNeeded(
@@ -139,6 +165,7 @@ struct DiscoverView: View {
                 }
             }
             .padding(.vertical, DesignTokens.Spacing.xs)
+            .padding(.bottom, DesignTokens.Spacing.lg)
         }
         .searchable(
             text: $bindableVM.filters.query,
@@ -146,7 +173,11 @@ struct DiscoverView: View {
             prompt: "Русское, оригинальное или альт. название…"
         )
         .onChange(of: vm.filters.query) { _, _ in
-            vm.scheduleDebouncedSearch(preferredSource: container.preferences.preferredMetadataSource)
+            vm.scheduleDebouncedSearch(
+                preferredSource: container.preferences.preferredMetadataSource
+            ) { committed in
+                container.preferences.recordSearchQuery(committed)
+            }
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -205,33 +236,45 @@ struct DiscoverView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "globe")
                             .font(.system(size: 11, weight: .semibold))
-                        Text("Язык: \(vm.filters.language.displayName)")
+                        Text(vm.filters.language.displayName)
                             .font(.system(size: 13, weight: .semibold))
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, 13)
-                    .padding(.vertical, 7)
-                    .liquidGlassPill(isSelected: true)
+                    .padding(.vertical, 7.5)
+                    .ios27Chip(isSelected: true)
                 }
 
-                // Require translated chapters toggle
-                Button {
-                    Haptics.selection()
-                    vm.filters.requireTranslatedChapters.toggle()
-                    vm.applyFiltersImmediately(preferredSource: container.preferences.preferredMetadataSource)
+                // Translation availability mode selector
+                Menu {
+                    ForEach(TranslationAvailabilityFilter.allCases) { mode in
+                        Button {
+                            Haptics.selection()
+                            vm.filters.availabilityFilter = mode
+                            vm.applyFiltersImmediately(preferredSource: container.preferences.preferredMetadataSource)
+                        } label: {
+                            Label(
+                                mode.displayName,
+                                systemImage: vm.filters.availabilityFilter == mode ? "checkmark" : "book.pages"
+                            )
+                        }
+                    }
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: vm.filters.requireTranslatedChapters ? "checkmark.circle.fill" : "circle")
+                        Image(systemName: vm.filters.availabilityFilter == .withTranslatedChapters ? "checkmark.seal.fill" : "square.stack.3d.up")
                             .font(.system(size: 11, weight: .semibold))
-                        Text("С главами (\(vm.filters.language.shortBadge))")
-                            .font(.system(size: 13, weight: .semibold))
+                        Text(
+                            vm.filters.availabilityFilter == .withTranslatedChapters
+                                ? "С главами (\(vm.filters.language.shortBadge))"
+                                : vm.filters.availabilityFilter.shortLabel
+                        )
+                        .font(.system(size: 13, weight: .semibold))
                     }
-                    .foregroundStyle(vm.filters.requireTranslatedChapters ? .white : .primary)
+                    .foregroundStyle(vm.filters.availabilityFilter == .withTranslatedChapters ? .white : .primary)
                     .padding(.horizontal, 13)
-                    .padding(.vertical, 7)
-                    .liquidGlassPill(isSelected: vm.filters.requireTranslatedChapters)
+                    .padding(.vertical, 7.5)
+                    .ios27Chip(isSelected: vm.filters.availabilityFilter == .withTranslatedChapters)
                 }
-                .buttonStyle(.plain)
 
                 ForEach(MangaCategory.allCases) { category in
                     let isSelected = vm.filters.category == category
@@ -244,10 +287,10 @@ struct DiscoverView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(isSelected ? .white : .primary)
                             .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .liquidGlassPill(isSelected: isSelected)
+                            .padding(.vertical, 7.5)
+                            .ios27Chip(isSelected: isSelected)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.liquidGlassPress)
                 }
 
                 Menu {
@@ -271,8 +314,8 @@ struct DiscoverView: View {
                     }
                     .foregroundStyle(.primary)
                     .padding(.horizontal, 13)
-                    .padding(.vertical, 7)
-                    .liquidGlassPill(isSelected: false)
+                    .padding(.vertical, 7.5)
+                    .ios27Chip(isSelected: false)
                 }
             }
             .padding(.horizontal, DesignTokens.Spacing.md)
@@ -296,15 +339,58 @@ struct DiscoverView: View {
                         Text(genre)
                             .font(.mfCaption)
                             .foregroundStyle(selected ? Color.accentColor : .secondary)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 5.5)
+                            .padding(.horizontal, 11.5)
+                            .padding(.vertical, 6)
                             .background(
                                 selected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.10),
                                 in: Capsule(style: .continuous)
                             )
+                            .overlay {
+                                Capsule(style: .continuous)
+                                    .strokeBorder(
+                                        selected ? Color.accentColor.opacity(0.35) : Color.clear,
+                                        lineWidth: 0.6
+                                    )
+                            }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.liquidGlassPress)
                 }
+            }
+            .padding(.horizontal, DesignTokens.Spacing.md)
+        }
+    }
+
+    private func recentSearchesStrip(vm: DiscoverViewModel) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 7) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+
+                ForEach(container.preferences.recentSearchQueries, id: \.self) { query in
+                    Button {
+                        Haptics.selection()
+                        vm.filters.query = query
+                        vm.applyFiltersImmediately(preferredSource: container.preferences.preferredMetadataSource)
+                    } label: {
+                        Text(query)
+                            .font(.mfMicro)
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5.5)
+                            .ios27Chip(isSelected: false)
+                    }
+                    .buttonStyle(.liquidGlassPress)
+                }
+
+                Button {
+                    container.preferences.clearSearchHistory()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, DesignTokens.Spacing.md)
         }

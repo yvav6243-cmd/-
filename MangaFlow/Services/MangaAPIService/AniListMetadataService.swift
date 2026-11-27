@@ -33,6 +33,9 @@ final class AniListMetadataService: MangaMetadataProvider {
             variables["sort"] = ["SCORE_DESC", "POPULARITY_DESC"]
         case .recentlyUpdated:
             variables["sort"] = ["UPDATED_AT_DESC"]
+        case .completedClassics:
+            variables["status"] = "FINISHED"
+            variables["sort"] = ["SCORE_DESC", "POPULARITY_DESC"]
         }
 
         return try await executePageQuery(variables: variables)
@@ -333,11 +336,13 @@ struct AniListMediaDTO: Decodable {
         preservingMangaDexId: String? = nil
     ) -> Manga {
         let syms = synonyms ?? []
-        let russianSynonym = syms.first(where: { RussianCatalogLocalization.containsCyrillic($0) })
-
-        let originalTitle = [title?.english, title?.romaji, title?.native]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first(where: { !$0.isEmpty }) ?? "Без названия"
+        let resolvedTitles = TitleLocalizationEngine.resolveTitle(
+            russianCandidates: syms.filter { TitleLocalizationEngine.isVerifiedRussianText($0) }.map(Optional.some),
+            englishCandidates: [title?.english] + syms.map(Optional.some),
+            romajiTitle: title?.romaji,
+            originalFallback: title?.romaji ?? title?.native,
+            nativeTitle: title?.native
+        )
 
         var authors: [String] = []
         var artists: [String] = []
@@ -370,7 +375,8 @@ struct AniListMediaDTO: Decodable {
         let normalizedScore = averageScore.map { Double($0) / 10.0 }
         let updatedDate = updatedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
         let cleanedDesc = HTMLSanitizer.clean(description)
-        let isRuDesc = RussianCatalogLocalization.containsCyrillic(cleanedDesc)
+        let isRuDesc = TitleLocalizationEngine.isVerifiedRussianText(cleanedDesc)
+        let enDesc = isRuDesc ? nil : (cleanedDesc.isEmpty ? nil : cleanedDesc)
 
         return Manga(
             id: "anilist-\(id)",
@@ -378,14 +384,16 @@ struct AniListMediaDTO: Decodable {
             shikimoriId: preservingShikimoriId,
             anilistId: id,
             mangaDexId: preservingMangaDexId,
-            title: russianSynonym ?? originalTitle,
-            russianTitle: russianSynonym,
-            originalTitle: originalTitle,
-            romajiTitle: title?.romaji,
-            nativeTitle: title?.native,
+            title: resolvedTitles.displayTitle,
+            russianTitle: resolvedTitles.russianTitle,
+            englishTitle: resolvedTitles.englishTitle,
+            originalTitle: resolvedTitles.originalTitle,
+            romajiTitle: resolvedTitles.romajiTitle,
+            nativeTitle: resolvedTitles.nativeTitle,
             alternativeTitles: syms,
             synopsis: isRuDesc ? cleanedDesc : "",
-            fallbackOriginalSynopsis: isRuDesc ? nil : (cleanedDesc.isEmpty ? nil : cleanedDesc),
+            englishSynopsis: enDesc,
+            fallbackOriginalSynopsis: enDesc,
             hasRussianSynopsis: isRuDesc,
             availableTranslatedLanguages: [],
             russianLicensors: [],

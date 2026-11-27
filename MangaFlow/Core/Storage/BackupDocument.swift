@@ -12,11 +12,13 @@ struct MangaFlowBackupPayload: Codable {
         let mangaDexId: String?
         let title: String
         let russianTitle: String?
+        let englishTitle: String?
         let originalTitle: String?
         let romajiTitle: String?
         let nativeTitle: String?
         let alternativeTitles: [String]
         let synopsis: String
+        let englishSynopsis: String?
         let fallbackOriginalSynopsis: String?
         let hasRussianSynopsis: Bool?
         let availableTranslatedLanguages: [String]?
@@ -45,6 +47,9 @@ struct MangaFlowBackupPayload: Codable {
         let lastReadChapterTitle: String?
         let lastReadPageIndex: Int
         let lastReadTotalPages: Int
+        let preferredTranslationGroupKey: String?
+        let preferredTranslationGroupName: String?
+        let chapterTranslationOverridesJSON: String?
         let dateAdded: Date
         let lastReadAt: Date?
         let completedAt: Date?
@@ -63,6 +68,8 @@ struct MangaFlowBackupPayload: Codable {
     struct ChapterProgressSnapshot: Codable {
         let mangaId: String
         let chapterId: String
+        let canonicalGroupKey: String?
+        let translationGroupId: String?
         let chapterNumberText: String
         let chapterNumberValue: Double?
         let chapterTitle: String?
@@ -137,11 +144,13 @@ enum BackupCoordinator {
                 mangaDexId: item.mangaDexId,
                 title: item.title,
                 russianTitle: item.russianTitle,
+                englishTitle: item.englishTitle,
                 originalTitle: item.originalTitle,
                 romajiTitle: item.romajiTitle,
                 nativeTitle: item.nativeTitle,
                 alternativeTitles: item.alternativeTitles,
                 synopsis: item.synopsis,
+                englishSynopsis: item.englishSynopsis,
                 fallbackOriginalSynopsis: item.fallbackOriginalSynopsis,
                 hasRussianSynopsis: item.hasRussianSynopsis,
                 availableTranslatedLanguages: item.availableTranslatedLanguages,
@@ -170,6 +179,9 @@ enum BackupCoordinator {
                 lastReadChapterTitle: item.lastReadChapterTitle,
                 lastReadPageIndex: item.lastReadPageIndex,
                 lastReadTotalPages: item.lastReadTotalPages,
+                preferredTranslationGroupKey: item.preferredTranslationGroupKey,
+                preferredTranslationGroupName: item.preferredTranslationGroupName,
+                chapterTranslationOverridesJSON: item.chapterTranslationOverridesJSON,
                 dateAdded: item.dateAdded,
                 lastReadAt: item.lastReadAt,
                 completedAt: item.completedAt
@@ -192,6 +204,8 @@ enum BackupCoordinator {
             MangaFlowBackupPayload.ChapterProgressSnapshot(
                 mangaId: prog.mangaId,
                 chapterId: prog.chapterId,
+                canonicalGroupKey: prog.canonicalGroupKey,
+                translationGroupId: prog.translationGroupId,
                 chapterNumberText: prog.chapterNumberText,
                 chapterNumberValue: prog.chapterNumberValue,
                 chapterTitle: prog.chapterTitle,
@@ -221,7 +235,7 @@ enum BackupCoordinator {
         }
 
         return MangaFlowBackupPayload(
-            schemaVersion: 2,
+            schemaVersion: 3,
             exportedAt: Date(),
             savedManga: mangaSnapshots,
             collections: collectionSnapshots,
@@ -256,11 +270,13 @@ enum BackupCoordinator {
                     mangaDexId: snap.mangaDexId,
                     title: snap.title,
                     russianTitle: snap.russianTitle,
+                    englishTitle: snap.englishTitle,
                     originalTitle: snap.originalTitle,
                     romajiTitle: snap.romajiTitle,
                     nativeTitle: snap.nativeTitle,
                     alternativeTitles: snap.alternativeTitles,
                     synopsis: snap.synopsis,
+                    englishSynopsis: snap.englishSynopsis,
                     fallbackOriginalSynopsis: snap.fallbackOriginalSynopsis,
                     hasRussianSynopsis: snap.hasRussianSynopsis,
                     availableTranslatedLanguages: snap.availableTranslatedLanguages ?? [],
@@ -297,6 +313,9 @@ enum BackupCoordinator {
             record.lastReadChapterTitle = snap.lastReadChapterTitle ?? record.lastReadChapterTitle
             record.lastReadPageIndex = snap.lastReadPageIndex
             record.lastReadTotalPages = snap.lastReadTotalPages
+            record.preferredTranslationGroupKey = snap.preferredTranslationGroupKey ?? record.preferredTranslationGroupKey
+            record.preferredTranslationGroupName = snap.preferredTranslationGroupName ?? record.preferredTranslationGroupName
+            record.chapterTranslationOverridesJSON = snap.chapterTranslationOverridesJSON ?? record.chapterTranslationOverridesJSON
             record.dateAdded = min(record.dateAdded, snap.dateAdded)
             if let snapLast = snap.lastReadAt {
                 if let curLast = record.lastReadAt {
@@ -338,6 +357,8 @@ enum BackupCoordinator {
         for progSnap in payload.chapterProgress {
             let key = "\(progSnap.mangaId)::\(progSnap.chapterId)"
             if let found = progressByKey[key] {
+                found.canonicalGroupKey = progSnap.canonicalGroupKey ?? found.canonicalGroupKey
+                found.translationGroupId = progSnap.translationGroupId ?? found.translationGroupId
                 found.lastPageIndex = max(found.lastPageIndex, progSnap.lastPageIndex)
                 found.totalPages = max(found.totalPages, progSnap.totalPages)
                 found.isCompleted = found.isCompleted || progSnap.isCompleted
@@ -346,6 +367,8 @@ enum BackupCoordinator {
                 let created = ChapterProgressRecord(
                     mangaId: progSnap.mangaId,
                     chapterId: progSnap.chapterId,
+                    canonicalGroupKey: progSnap.canonicalGroupKey,
+                    translationGroupId: progSnap.translationGroupId,
                     chapterNumberText: progSnap.chapterNumberText,
                     chapterNumberValue: progSnap.chapterNumberValue,
                     chapterTitle: progSnap.chapterTitle,

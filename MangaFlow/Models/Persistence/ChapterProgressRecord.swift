@@ -6,6 +6,8 @@ final class ChapterProgressRecord {
     @Attribute(.unique) var chapterKey: String
     var mangaId: String
     var chapterId: String
+    var canonicalGroupKey: String?
+    var translationGroupId: String?
     var chapterNumberText: String
     var chapterNumberValue: Double?
     var chapterTitle: String?
@@ -17,6 +19,8 @@ final class ChapterProgressRecord {
     init(
         mangaId: String,
         chapterId: String,
+        canonicalGroupKey: String? = nil,
+        translationGroupId: String? = nil,
         chapterNumberText: String,
         chapterNumberValue: Double?,
         chapterTitle: String?,
@@ -28,6 +32,8 @@ final class ChapterProgressRecord {
         self.chapterKey = "\(mangaId)::\(chapterId)"
         self.mangaId = mangaId
         self.chapterId = chapterId
+        self.canonicalGroupKey = canonicalGroupKey
+        self.translationGroupId = translationGroupId
         self.chapterNumberText = chapterNumberText
         self.chapterNumberValue = chapterNumberValue
         self.chapterTitle = chapterTitle

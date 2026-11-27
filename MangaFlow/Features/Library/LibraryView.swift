@@ -134,58 +134,63 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-                    segmentFilterBar
+            ZStack {
+                AdaptiveAppCanvas(accent: container.preferences.accentPalette.color)
 
-                    if selectedSegment == .collections {
-                        collectionsGridSection
-                    } else {
-                        secondaryFilterBar
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
+                        segmentFilterBar
 
-                        if filteredManga.isEmpty {
-                            EmptyStateView(
-                                icon: selectedSegment.icon,
-                                title: emptyTitle,
-                                message: emptySubtitle,
-                                actionTitle: "Перейти в Обзор",
-                                action: { container.selectedTab = .discover }
-                            )
-                            .padding(.top, 24)
-                        } else if useListLayout {
-                            LazyVStack(spacing: 12) {
-                                ForEach(filteredManga) { item in
-                                    NavigationLink(value: item.toDomainManga()) {
-                                        MangaRowCard(manga: item.toDomainManga(), savedRecord: item)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .contextMenu {
-                                        libraryContextMenu(for: item)
-                                    }
-                                }
-                            }
-                            .padding(.horizontal, DesignTokens.Spacing.md)
+                        if selectedSegment == .collections {
+                            collectionsGridSection
                         } else {
-                            let columns = Array(
-                                repeating: GridItem(.flexible(), spacing: 14, alignment: .top),
-                                count: container.preferences.libraryGridColumns
-                            )
-                            LazyVGrid(columns: columns, spacing: 18) {
-                                ForEach(filteredManga) { item in
-                                    NavigationLink(value: item.toDomainManga()) {
-                                        MangaPosterCard(manga: item.toDomainManga(), savedRecord: item)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .contextMenu {
-                                        libraryContextMenu(for: item)
+                            secondaryFilterBar
+
+                            if filteredManga.isEmpty {
+                                EmptyStateView(
+                                    icon: selectedSegment.icon,
+                                    title: emptyTitle,
+                                    message: emptySubtitle,
+                                    actionTitle: "Перейти в Обзор",
+                                    action: { container.selectedTab = .discover }
+                                )
+                                .padding(.top, 24)
+                            } else if useListLayout {
+                                LazyVStack(spacing: 12) {
+                                    ForEach(filteredManga) { item in
+                                        NavigationLink(value: item.toDomainManga()) {
+                                            MangaRowCard(manga: item.toDomainManga(), savedRecord: item)
+                                        }
+                                        .buttonStyle(.liquidGlassPress)
+                                        .contextMenu {
+                                            libraryContextMenu(for: item)
+                                        }
                                     }
                                 }
+                                .padding(.horizontal, DesignTokens.Spacing.md)
+                            } else {
+                                let columns = Array(
+                                    repeating: GridItem(.flexible(), spacing: 14, alignment: .top),
+                                    count: container.preferences.libraryGridColumns
+                                )
+                                LazyVGrid(columns: columns, spacing: 18) {
+                                    ForEach(filteredManga) { item in
+                                        NavigationLink(value: item.toDomainManga()) {
+                                            MangaPosterCard(manga: item.toDomainManga(), savedRecord: item)
+                                        }
+                                        .buttonStyle(.liquidGlassPress)
+                                        .contextMenu {
+                                            libraryContextMenu(for: item)
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, DesignTokens.Spacing.md)
                             }
-                            .padding(.horizontal, DesignTokens.Spacing.md)
                         }
                     }
+                    .padding(.vertical, DesignTokens.Spacing.xs)
+                    .padding(.bottom, DesignTokens.Spacing.lg)
                 }
-                .padding(.vertical, DesignTokens.Spacing.xs)
             }
             .navigationTitle("Библиотека")
             .navigationDestination(for: Manga.self) { manga in
@@ -269,9 +274,9 @@ struct LibraryView: View {
                         .foregroundStyle(isSelected ? .white : .primary)
                         .padding(.horizontal, 13)
                         .padding(.vertical, 8)
-                        .liquidGlassPill(isSelected: isSelected)
+                        .ios27Chip(isSelected: isSelected)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.liquidGlassPress)
                 }
             }
             .padding(.horizontal, DesignTokens.Spacing.md)
@@ -379,9 +384,9 @@ struct LibraryView: View {
                                 .foregroundStyle(.tertiary)
                         }
                         .padding(14)
-                        .liquidGlassCard(cornerRadius: DesignTokens.Radius.md, elevation: .subtle)
+                        .ios27Glass(cornerRadius: DesignTokens.Radius.lg, prominence: .subtle)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.liquidGlassPress)
                     .contextMenu {
                         Button {
                             editingCollection = collection

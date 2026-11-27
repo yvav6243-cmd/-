@@ -6,6 +6,7 @@ import Observation
 final class DiscoverViewModel {
     var filters = SearchFilters()
     var results: [Manga] = []
+    var activeProviders: [MetadataSourceKind] = []
     var currentPage: Int = 1
     var hasNextPage: Bool = false
     var isLoading = false
@@ -27,11 +28,15 @@ final class DiscoverViewModel {
         await executeSearch(resetPage: true, preferredSource: preferredSource)
     }
 
-    func scheduleDebouncedSearch(preferredSource: MetadataSourceKind) {
+    func scheduleDebouncedSearch(preferredSource: MetadataSourceKind, onCommittedQuery: ((String) -> Void)? = nil) {
         searchTask?.cancel()
+        let capturedQuery = filters.query
         searchTask = Task {
             try? await Task.sleep(nanoseconds: 380_000_000)
             guard !Task.isCancelled else { return }
+            if capturedQuery.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 {
+                onCommittedQuery?(capturedQuery)
+            }
             await executeSearch(resetPage: true, preferredSource: preferredSource)
         }
     }
@@ -65,10 +70,13 @@ final class DiscoverViewModel {
             let existingIds = Set(results.map(\.id))
             let newItems = response.items.filter { !existingIds.contains($0.id) }
             results.append(contentsOf: newItems)
+            if !response.activeProviders.isEmpty {
+                activeProviders = (activeProviders + response.activeProviders).uniqued()
+            }
             currentPage = response.currentPage
             hasNextPage = response.hasNextPage
         } catch {
-            // Keep existing items smoothly if pagination hits a transient error
+            // Preserve existing results smoothly on transient pagination error
         }
     }
 
@@ -88,6 +96,7 @@ final class DiscoverViewModel {
             )
             if !Task.isCancelled {
                 results = response.items
+                activeProviders = response.activeProviders
                 currentPage = response.currentPage
                 hasNextPage = response.hasNextPage
             }

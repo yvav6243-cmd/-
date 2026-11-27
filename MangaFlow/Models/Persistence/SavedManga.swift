@@ -11,11 +11,13 @@ final class SavedManga {
 
     var title: String
     var russianTitle: String?
+    var englishTitle: String?
     var originalTitle: String?
     var romajiTitle: String?
     var nativeTitle: String?
     var alternativeTitles: [String]
     var synopsis: String
+    var englishSynopsis: String?
     var fallbackOriginalSynopsis: String?
     var hasRussianSynopsis: Bool
     var availableTranslatedLanguages: [String]
@@ -48,6 +50,9 @@ final class SavedManga {
     var lastReadTotalPages: Int
     var preferredReadingModeRaw: String?
     var preferredDirectionRaw: String?
+    var preferredTranslationGroupKey: String?
+    var preferredTranslationGroupName: String?
+    var chapterTranslationOverridesJSON: String?
     var dateAdded: Date
     var lastReadAt: Date?
     var completedAt: Date?
@@ -67,11 +72,13 @@ final class SavedManga {
         self.mangaDexId = manga.mangaDexId
         self.title = manga.title
         self.russianTitle = manga.russianTitle
+        self.englishTitle = manga.englishTitle
         self.originalTitle = manga.originalTitle
         self.romajiTitle = manga.romajiTitle
         self.nativeTitle = manga.nativeTitle
         self.alternativeTitles = manga.alternativeTitles
         self.synopsis = manga.synopsis
+        self.englishSynopsis = manga.englishSynopsis
         self.fallbackOriginalSynopsis = manga.fallbackOriginalSynopsis
         self.hasRussianSynopsis = manga.hasRussianSynopsis
         self.availableTranslatedLanguages = manga.availableTranslatedLanguages
@@ -107,6 +114,9 @@ final class SavedManga {
         self.lastReadTotalPages = 0
         self.preferredReadingModeRaw = nil
         self.preferredDirectionRaw = nil
+        self.preferredTranslationGroupKey = nil
+        self.preferredTranslationGroupName = nil
+        self.chapterTranslationOverridesJSON = nil
         self.dateAdded = Date()
         self.lastReadAt = nil
         self.completedAt = nil
@@ -169,16 +179,38 @@ final class SavedManga {
         readingStatus != nil || isFavorite || !collections.isEmpty
     }
 
-    func updateMetadata(from manga: Manga) {
-        if let ru = manga.russianTitle, !ru.isEmpty {
-            self.russianTitle = ru
-            self.title = ru
-        } else if self.russianTitle == nil {
-            self.title = manga.title
+    var chapterTranslationOverrides: [String: String] {
+        get {
+            guard let json = chapterTranslationOverridesJSON,
+                  let data = json.data(using: .utf8),
+                  let dict = try? JSONDecoder().decode([String: String].self, from: data) else {
+                return [:]
+            }
+            return dict
         }
-        self.originalTitle = manga.originalTitle ?? self.originalTitle
-        self.romajiTitle = manga.romajiTitle ?? self.romajiTitle
-        self.nativeTitle = manga.nativeTitle ?? self.nativeTitle
+        set {
+            if newValue.isEmpty {
+                chapterTranslationOverridesJSON = nil
+            } else if let encoded = try? JSONEncoder().encode(newValue) {
+                chapterTranslationOverridesJSON = String(data: encoded, encoding: .utf8)
+            }
+        }
+    }
+
+    func updateMetadata(from manga: Manga) {
+        let resolved = TitleLocalizationEngine.resolveTitle(
+            russianCandidates: [manga.russianTitle, self.russianTitle],
+            englishCandidates: [manga.englishTitle, self.englishTitle],
+            romajiTitle: manga.romajiTitle ?? self.romajiTitle,
+            originalFallback: manga.originalTitle ?? self.originalTitle,
+            nativeTitle: manga.nativeTitle ?? self.nativeTitle
+        )
+        self.russianTitle = resolved.russianTitle
+        self.englishTitle = resolved.englishTitle
+        self.title = resolved.displayTitle
+        self.originalTitle = resolved.originalTitle
+        self.romajiTitle = resolved.romajiTitle
+        self.nativeTitle = resolved.nativeTitle
         if !manga.alternativeTitles.isEmpty {
             self.alternativeTitles = (self.alternativeTitles + manga.alternativeTitles).uniqued()
         }
@@ -188,6 +220,9 @@ final class SavedManga {
         } else if self.synopsis.isEmpty && !manga.synopsis.isEmpty {
             self.synopsis = manga.synopsis
             self.hasRussianSynopsis = manga.hasRussianSynopsis
+        }
+        if let enSyn = manga.englishSynopsis, !enSyn.isEmpty {
+            self.englishSynopsis = enSyn
         }
         if let fallback = manga.fallbackOriginalSynopsis, !fallback.isEmpty {
             self.fallbackOriginalSynopsis = fallback
@@ -232,11 +267,13 @@ final class SavedManga {
             mangaDexId: mangaDexId,
             title: title,
             russianTitle: russianTitle,
+            englishTitle: englishTitle,
             originalTitle: originalTitle,
             romajiTitle: romajiTitle,
             nativeTitle: nativeTitle,
             alternativeTitles: alternativeTitles,
             synopsis: synopsis,
+            englishSynopsis: englishSynopsis,
             fallbackOriginalSynopsis: fallbackOriginalSynopsis,
             hasRussianSynopsis: hasRussianSynopsis,
             availableTranslatedLanguages: availableTranslatedLanguages,

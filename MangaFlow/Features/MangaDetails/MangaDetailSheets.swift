@@ -2,6 +2,188 @@ import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
 
+struct ChapterTranslationPickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let group: ChapterGroup
+    let progress: ResolvedChapterProgress
+    let defaultTeamKey: String?
+    let onSelectForChapter: (Chapter) -> Void
+    let onSetDefaultTeam: (Chapter) -> Void
+    let onClearDefaultTeam: () -> Void
+    let onOpenChapter: (Chapter) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text(group.primaryHeaderLabel)
+                                .font(.system(size: 17, weight: .bold, design: .rounded))
+                            if let kindBadge = group.chapterKind.badgeLabel {
+                                StatusBadge(text: kindBadge, tint: .orange)
+                            }
+                            Spacer()
+                            StatusBadge(text: group.selectedChapter.languageDisplayBadge, tint: .accentColor)
+                        }
+
+                        if let title = group.title, !title.isEmpty {
+                            Text(title)
+                                .font(.mfBody)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        HStack(spacing: 8) {
+                            if progress.isCompleted {
+                                Label("Глава прочитана", systemImage: "checkmark.circle.fill")
+                                    .font(.mfCaption)
+                                    .foregroundStyle(.green)
+                            } else if progress.hasPartialProgress {
+                                Label(
+                                    "Прогресс сохранится при смене команды (стр. \(progress.lastPageIndex + 1)/\(max(progress.totalPages, progress.lastPageIndex + 1)))",
+                                    systemImage: "arrow.triangle.2.circlepath.circle.fill"
+                                )
+                                .font(.mfCaption)
+                                .foregroundStyle(Color.accentColor)
+                            } else {
+                                Text("Доступно переводов: \(group.translations.count)")
+                                    .font(.mfCaption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Section {
+                    ForEach(group.translations) { translation in
+                        let isSelected = translation.id == group.selectedChapter.id
+                        let isDefaultTeam = defaultTeamKey != nil
+                            && translation.normalizedTranslationGroupKey == defaultTeamKey
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            Button {
+                                Haptics.selection()
+                                onSelectForChapter(translation)
+                            } label: {
+                                HStack(alignment: .top, spacing: 12) {
+                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 20))
+                                        .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                                        .padding(.top, 2)
+
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            Text(translation.translationTeamDisplay)
+                                                .font(.system(size: 15, weight: .semibold))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+
+                                            if isDefaultTeam {
+                                                StatusBadge(text: "По умолчанию", tint: .green)
+                                            }
+                                        }
+
+                                        if let title = translation.title, !title.isEmpty {
+                                            Text(title)
+                                                .font(.mfCaption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+
+                                        HStack(spacing: 6) {
+                                            Text(translation.languageDisplayBadge)
+                                                .font(.mfMicro)
+                                                .foregroundStyle(Color.accentColor)
+                                            Text("• \(translation.contentSource.displayName)")
+                                            if let pages = translation.pageCount, pages > 0 {
+                                                Text("• \(pages) стр.")
+                                            }
+                                            if let pub = translation.publishedAt {
+                                                Text("• \(DateFormatters.relativeString(from: pub))")
+                                            }
+                                        }
+                                        .font(.mfMicro)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    }
+
+                                    Spacer()
+                                }
+                            }
+                            .buttonStyle(.plain)
+
+                            HStack(spacing: 10) {
+                                Button {
+                                    Haptics.selection()
+                                    onSetDefaultTeam(translation)
+                                } label: {
+                                    Label(
+                                        isDefaultTeam ? "Команда по умолчанию" : "Всегда выбирать эту команду",
+                                        systemImage: isDefaultTeam ? "star.fill" : "star"
+                                    )
+                                    .font(.mfMicro)
+                                    .foregroundStyle(isDefaultTeam ? .green : Color.accentColor)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        (isDefaultTeam ? Color.green : Color.accentColor).opacity(0.12),
+                                        in: Capsule(style: .continuous)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+
+                                Spacer()
+
+                                if translation.isDirectlyReadableInApp {
+                                    Button {
+                                        Haptics.impact(.light)
+                                        onSelectForChapter(translation)
+                                        dismiss()
+                                        onOpenChapter(translation)
+                                    } label: {
+                                        Label("Читать", systemImage: "book.pages.fill")
+                                            .font(.mfMicro)
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 5.5)
+                                            .ios27Chip(isSelected: true)
+                                    }
+                                    .buttonStyle(.liquidGlassPress)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                } header: {
+                    Text("Доступные переводы")
+                }
+
+                if defaultTeamKey != nil {
+                    Section {
+                        Button(role: .destructive) {
+                            Haptics.selection()
+                            onClearDefaultTeam()
+                        } label: {
+                            Label("Сбросить команду по умолчанию (Автовыбор RU)", systemImage: "arrow.uturn.backward")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Выбор перевода")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") { dismiss() }
+                        .fontWeight(.semibold)
+                }
+            }
+        }
+    }
+}
+
 struct CollectionPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext

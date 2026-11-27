@@ -42,19 +42,23 @@ struct StatisticsView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
-                    summaryMetricsGrid
-                    weeklyGoalCard
-                    ActivityHeatmapView(columns: ReadingStatsCalculator.buildHeatmapGrid(sessions: sessions))
-                        .padding(.horizontal, DesignTokens.Spacing.md)
-                    readingTrendChartCard
-                    favoriteGenresSection
-                    libraryBreakdownSection
-                    readingHistorySection
+            ZStack {
+                AdaptiveAppCanvas(accent: container.preferences.accentPalette.color)
+
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
+                        summaryMetricsGrid
+                        weeklyGoalCard
+                        ActivityHeatmapView(columns: ReadingStatsCalculator.buildHeatmapGrid(sessions: sessions))
+                            .padding(.horizontal, DesignTokens.Spacing.md)
+                        readingTrendChartCard
+                        favoriteGenresSection
+                        libraryBreakdownSection
+                        readingHistorySection
+                    }
+                    .padding(.vertical, DesignTokens.Spacing.sm)
+                    .padding(.bottom, DesignTokens.Spacing.xl)
                 }
-                .padding(.vertical, DesignTokens.Spacing.sm)
-                .padding(.bottom, DesignTokens.Spacing.xl)
             }
             .navigationTitle("Статистика")
             .navigationDestination(for: Manga.self) { manga in
@@ -128,7 +132,7 @@ struct StatisticsView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .liquidGlassCard(cornerRadius: DesignTokens.Radius.md, elevation: .subtle)
+        .ios27Glass(cornerRadius: DesignTokens.Radius.lg, prominence: .subtle)
     }
 
     private var weeklyGoalCard: some View {
@@ -197,7 +201,7 @@ struct StatisticsView: View {
             }
         }
         .padding(16)
-        .liquidGlassCard(cornerRadius: DesignTokens.Radius.md, elevation: .subtle)
+        .ios27Glass(cornerRadius: DesignTokens.Radius.lg, prominence: .subtle)
         .padding(.horizontal, DesignTokens.Spacing.md)
     }
 
@@ -230,7 +234,7 @@ struct StatisticsView: View {
             }
         }
         .padding(16)
-        .liquidGlassCard(cornerRadius: DesignTokens.Radius.md, elevation: .subtle)
+        .ios27Glass(cornerRadius: DesignTokens.Radius.lg, prominence: .subtle)
         .padding(.horizontal, DesignTokens.Spacing.md)
     }
 
@@ -273,7 +277,7 @@ struct StatisticsView: View {
                 }
             }
             .padding(16)
-            .liquidGlassCard(cornerRadius: DesignTokens.Radius.md, elevation: .subtle)
+            .ios27Glass(cornerRadius: DesignTokens.Radius.lg, prominence: .subtle)
             .padding(.horizontal, DesignTokens.Spacing.md)
         }
     }

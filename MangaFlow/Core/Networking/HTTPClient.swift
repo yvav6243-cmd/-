@@ -43,7 +43,7 @@ final class HTTPClient: HTTPClientProtocol {
         decoder: JSONDecoder = JSONDecoder()
     ) async throws -> T {
         let request = try endpoint.makeURLRequest()
-        let data = try await performWithRetry(request: request, maxAttempts: 2)
+        let data = try await performWithRetry(request: request, maxAttempts: 3)
 
         do {
             return try decoder.decode(T.self, from: data)
@@ -59,7 +59,7 @@ final class HTTPClient: HTTPClientProtocol {
             timeoutInterval: 30
         )
         request.setValue("MangaFlow/1.0 (iOS; Native SwiftUI Reader)", forHTTPHeaderField: "User-Agent")
-        return try await performWithRetry(request: request, maxAttempts: 2)
+        return try await performWithRetry(request: request, maxAttempts: 3)
     }
 
     func clearNetworkCache() {
@@ -89,16 +89,18 @@ final class HTTPClient: HTTPClientProtocol {
                 case 429:
                     let retryHeader = httpResponse.value(forHTTPHeaderField: "Retry-After")
                         ?? httpResponse.value(forHTTPHeaderField: "X-RateLimit-Retry-After")
-                    let seconds = retryHeader.flatMap(Int.init)
+                    let seconds = parseRetryAfterSeconds(retryHeader)
                     if attempt < maxAttempts {
-                        let waitNanoseconds = UInt64(min(max(seconds ?? 1, 1), 3)) * 1_000_000_000
-                        try await Task.sleep(nanoseconds: waitNanoseconds)
+                        let fallbackWait = attempt * 2
+                        let clampedSeconds = min(max(seconds ?? fallbackWait, 1), 8)
+                        try await Task.sleep(nanoseconds: UInt64(clampedSeconds) * 1_000_000_000)
                         continue
                     }
                     throw NetworkError.rateLimited(retryAfterSeconds: seconds)
                 case 500...599:
                     if attempt < maxAttempts {
-                        try await Task.sleep(nanoseconds: 650_000_000)
+                        let backoffMs = UInt64(attempt) * 700_000_000
+                        try await Task.sleep(nanoseconds: backoffMs)
                         continue
                     }
                     throw NetworkError.httpError(statusCode: httpResponse.statusCode, message: nil)
@@ -113,11 +115,13 @@ final class HTTPClient: HTTPClientProtocol {
                 throw error
             } catch let urlError as URLError {
                 lastError = mapURLError(urlError)
-                if let cached = urlCache.cachedResponse(for: request), !cached.data.isEmpty {
+                if request.cachePolicy != .reloadIgnoringLocalCacheData,
+                   let cached = urlCache.cachedResponse(for: request),
+                   !cached.data.isEmpty {
                     return cached.data
                 }
                 if attempt < maxAttempts, urlError.code == .timedOut || urlError.code == .networkConnectionLost {
-                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    try? await Task.sleep(nanoseconds: UInt64(attempt) * 600_000_000)
                     continue
                 }
                 throw mapURLError(urlError)
@@ -128,6 +132,18 @@ final class HTTPClient: HTTPClientProtocol {
         }
 
         throw lastError
+    }
+
+    private func parseRetryAfterSeconds(_ rawHeader: String?) -> Int? {
+        guard let raw = rawHeader?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let numeric = Int(raw) else {
+            return nil
+        }
+        // MangaDex X-RateLimit-Retry-After returns a Unix epoch timestamp (> 1_000_000_000)
+        if numeric > 1_000_000_000 {
+            return max(1, numeric - Int(Date().timeIntervalSince1970))
+        }
+        return max(1, numeric)
     }
 
     private func mapURLError(_ error: URLError) -> NetworkError {

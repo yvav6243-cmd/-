@@ -104,7 +104,8 @@ final class MangaFlowCoreTests: XCTestCase {
               "availableTranslatedLanguages": ["ru", "en"],
               "status": "ongoing",
               "year": 2020,
-              "tags": []
+              "tags": [],
+              "links": []
             },
             "relationships": [
               {
@@ -122,11 +123,13 @@ final class MangaFlowCoreTests: XCTestCase {
 
         XCTAssertEqual(manga.title, "Всеведущий читатель")
         XCTAssertEqual(manga.russianTitle, "Всеведущий читатель")
-        XCTAssertEqual(manga.originalTitle, "Omniscient Reader's Viewpoint")
+        XCTAssertEqual(manga.englishTitle, "Omniscient Reader's Viewpoint")
+        XCTAssertEqual(manga.romajiTitle, "Jeonjijeok Dokja Sijeom")
         XCTAssertTrue(manga.hasVerifiedRussianChapters)
         // English description must NOT be presented as a Russian synopsis
         XCTAssertFalse(manga.hasRussianSynopsis)
         XCTAssertTrue(manga.synopsis.isEmpty)
+        XCTAssertEqual(manga.englishSynopsis, "Only I know the end of this world.")
         XCTAssertEqual(manga.fallbackOriginalSynopsis, "Only I know the end of this world.")
     }
 
@@ -258,5 +261,106 @@ final class MangaFlowCoreTests: XCTestCase {
         XCTAssertEqual(restored.russianLicensors, ["XL Media"])
         XCTAssertEqual(restored.chaptersRead, 45)
         XCTAssertEqual(restored.collections.first?.name, "Шедевры триллера")
+    }
+
+    func testJikanDecodingMapsMalIdAuthorsAndRussianGenres() throws {
+        let jikanJson = """
+        {
+          "data": {
+            "mal_id": 121496,
+            "url": "https://myanimelist.net/manga/121496/Solo_Leveling",
+            "images": {
+              "jpg": {
+                "large_image_url": "https://cdn.myanimelist.net/images/manga/solo.jpg"
+              }
+            },
+            "title": "Solo Leveling",
+            "title_english": "Solo Leveling",
+            "title_japanese": "나 혼자만 레벨업",
+            "title_synonyms": ["Поднятие уровня в одиночку"],
+            "type": "Manhwa",
+            "chapters": 200,
+            "volumes": 14,
+            "status": "Finished",
+            "score": 8.66,
+            "members": 560000,
+            "synopsis": "Ten years ago, the Gate appeared.",
+            "authors": [{ "name": "Jang, Sung-Rak" }],
+            "genres": [{ "name": "Action" }, { "name": "Fantasy" }],
+            "themes": [{ "name": "Martial Arts" }],
+            "demographics": [],
+            "published": { "prop": { "from": { "year": 2018 } } }
+          }
+        }
+        """.data(using: .utf8)!
+
+        let decoded = try JSONDecoder().decode(JikanSingleMangaEnvelope.self, from: jikanJson)
+        let manga = decoded.data.toDomainManga()
+
+        XCTAssertEqual(manga.malId, 121496)
+        XCTAssertEqual(manga.shikimoriId, 121496)
+        XCTAssertEqual(manga.title, "Поднятие уровня в одиночку")
+        XCTAssertEqual(manga.category, .manhwa)
+        XCTAssertEqual(manga.authors, ["Sung-Rak Jang"])
+        XCTAssertEqual(manga.genres, ["Экшен", "Фэнтези"])
+        XCTAssertFalse(manga.hasRussianSynopsis)
+        XCTAssertEqual(manga.fallbackOriginalSynopsis, "Ten years ago, the Gate appeared.")
+    }
+
+    func testAccurateRussianTranslationStatusCalculation() {
+        let coordinator = ReadingCoordinatorService()
+        let finishedManga = Manga(
+            id: "dex-finished",
+            source: .mangaDex,
+            title: "Берсерк",
+            russianTitle: "Берсерк",
+            status: .finished,
+            totalChapters: 2
+        )
+
+        let ruChapters = [
+            Chapter(
+                id: "c1", mangaId: finishedManga.id, providerId: "p1",
+                number: 1, numberText: "1", volumeText: "1", title: "Начало",
+                languageCode: "ru", scanlationGroup: "Команда А",
+                publishedAt: nil, pageCount: 40, deliveryKind: .hostedPages, externalURL: nil
+            ),
+            Chapter(
+                id: "c2", mangaId: finishedManga.id, providerId: "p2",
+                number: 2, numberText: "2", volumeText: "1", title: "Финал",
+                languageCode: "ru", scanlationGroup: "Команда Б",
+                publishedAt: nil, pageCount: 36, deliveryKind: .hostedPages, externalURL: nil
+            )
+        ]
+
+        let fullSummary = coordinator.buildFeedSummary(
+            for: finishedManga,
+            language: .russian,
+            availability: .available(chapters: ruChapters, matchedMangaDexTitle: "Берсерк")
+        )
+        XCTAssertEqual(fullSummary.readableUniqueChapters, 2)
+        XCTAssertEqual(fullSummary.latestChapterNumberText, "2")
+        XCTAssertEqual(fullSummary.translationGroups, ["Команда А", "Команда Б"])
+        XCTAssertEqual(fullSummary.translationStatus, .fullTranslation(availableChapters: 2))
+
+        let licensedManga = Manga(
+            id: "shiki-lic",
+            source: .shikimori,
+            title: "Человек-бензопила",
+            russianTitle: "Человек-бензопила",
+            russianLicensors: ["Азбука"]
+        )
+        let licensedSummary = coordinator.buildFeedSummary(
+            for: licensedManga,
+            language: .russian,
+            availability: .unavailableInLanguage(
+                requestedLanguage: .russian,
+                reason: "Нет открытых глав",
+                otherLanguages: ["en"],
+                officialLinks: []
+            )
+        )
+        XCTAssertEqual(licensedSummary.readableUniqueChapters, 0)
+        XCTAssertEqual(licensedSummary.translationStatus, .licensedNoOpenFeed(licensors: ["Азбука"]))
     }
 }

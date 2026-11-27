@@ -44,83 +44,109 @@ struct HomeView: View {
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
-                    welcomeBanner
+            ZStack {
+                AdaptiveAppCanvas(accent: container.preferences.accentPalette.color)
 
-                    if !continueReadingItems.isEmpty {
-                        continueReadingSection
-                    }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
+                        welcomeBanner
 
-                    if !recentlyReadItems.isEmpty {
-                        recentlyReadSection
-                    }
+                        if !continueReadingItems.isEmpty {
+                            continueReadingSection
+                        }
 
-                    if !collections.isEmpty {
-                        personalizedCollectionsSection
-                    }
+                        if let spotlight = viewModel?.spotlightManga {
+                            featuredSpotlightCard(manga: spotlight)
+                        }
 
-                    if let vm = viewModel {
-                        if let error = vm.errorMessage, vm.trendingManga.isEmpty {
-                            ErrorStateView(message: error) {
-                                Task {
-                                    await vm.reload(
-                                        preferredSource: container.preferences.preferredMetadataSource,
-                                        language: container.preferences.contentLanguage,
-                                        favoriteGenres: topUserGenres
+                        if !recentlyReadItems.isEmpty {
+                            recentlyReadSection
+                        }
+
+                        if !collections.isEmpty {
+                            personalizedCollectionsSection
+                        }
+
+                        if let vm = viewModel {
+                            if let error = vm.errorMessage, vm.trendingManga.isEmpty {
+                                ErrorStateView(message: error) {
+                                    Task {
+                                        await vm.reload(
+                                            preferredSource: container.preferences.preferredMetadataSource,
+                                            language: container.preferences.contentLanguage,
+                                            favoriteGenres: topUserGenres
+                                        )
+                                    }
+                                }
+                                .padding(.horizontal, DesignTokens.Spacing.md)
+                            } else {
+                                remoteCarouselSection(
+                                    title: "Высший рейтинг на русском",
+                                    subtitle: "Лучшие серии с проверенными русскими главами",
+                                    items: vm.topRatedTitles,
+                                    isLoading: vm.isLoading,
+                                    seeAllAction: { container.jumpToDiscover() }
+                                )
+
+                                remoteCarouselSection(
+                                    title: "В тренде: манга",
+                                    subtitle: "Популярные японские серии с переводом на русский",
+                                    items: vm.trendingManga,
+                                    isLoading: vm.isLoading,
+                                    seeAllAction: { container.jumpToDiscover(category: .manga) }
+                                )
+
+                                remoteCarouselSection(
+                                    title: "Популярная манхва",
+                                    subtitle: "Лучшие корейские вебтуны на русском языке",
+                                    items: vm.popularManhwa,
+                                    isLoading: vm.isLoading,
+                                    seeAllAction: { container.jumpToDiscover(category: .manhwa) }
+                                )
+
+                                if !vm.popularManhua.isEmpty || vm.isLoading {
+                                    remoteCarouselSection(
+                                        title: "Популярная маньхуа",
+                                        subtitle: "Избранные китайские серии на русском",
+                                        items: vm.popularManhua,
+                                        isLoading: vm.isLoading,
+                                        seeAllAction: { container.jumpToDiscover(category: .manhua) }
                                     )
                                 }
-                            }
-                            .padding(.horizontal, DesignTokens.Spacing.md)
-                        } else {
-                            remoteCarouselSection(
-                                title: "В тренде: манга",
-                                subtitle: "Популярные японские серии с переводом на русский",
-                                items: vm.trendingManga,
-                                isLoading: vm.isLoading,
-                                seeAllAction: { container.jumpToDiscover(category: .manga) }
-                            )
 
-                            remoteCarouselSection(
-                                title: "Популярная манхва",
-                                subtitle: "Лучшие корейские вебтуны на русском языке",
-                                items: vm.popularManhwa,
-                                isLoading: vm.isLoading,
-                                seeAllAction: { container.jumpToDiscover(category: .manhwa) }
-                            )
+                                if !vm.completedClassics.isEmpty || vm.isLoading {
+                                    remoteCarouselSection(
+                                        title: "Завершённые шедевры",
+                                        subtitle: "Законченные истории для чтения без ожидания",
+                                        items: vm.completedClassics,
+                                        isLoading: vm.isLoading,
+                                        seeAllAction: { container.jumpToDiscover() }
+                                    )
+                                }
 
-                            if !vm.popularManhua.isEmpty || vm.isLoading {
                                 remoteCarouselSection(
-                                    title: "Популярная маньхуа",
-                                    subtitle: "Избранные китайские серии на русском",
-                                    items: vm.popularManhua,
+                                    title: "Рекомендации для вас",
+                                    subtitle: topUserGenres.isEmpty
+                                        ? "Высокооценённые тайтлы русскоязычного каталога"
+                                        : "По вашим жанрам: \(topUserGenres.joined(separator: ", "))",
+                                    items: vm.recommendedTitles,
                                     isLoading: vm.isLoading,
-                                    seeAllAction: { container.jumpToDiscover(category: .manhua) }
+                                    seeAllAction: { container.jumpToDiscover(genre: topUserGenres.first) }
+                                )
+
+                                remoteCarouselSection(
+                                    title: "Свежие обновления глав",
+                                    subtitle: "Недавно загруженные главы на русском языке",
+                                    items: vm.recentlyUpdatedTitles,
+                                    isLoading: vm.isLoading,
+                                    seeAllAction: { container.jumpToDiscover() }
                                 )
                             }
-
-                            remoteCarouselSection(
-                                title: "Рекомендации для вас",
-                                subtitle: topUserGenres.isEmpty
-                                    ? "Высокооценённые тайтлы русскоязычного каталога"
-                                    : "По вашим жанрам: \(topUserGenres.joined(separator: ", "))",
-                                items: vm.recommendedTitles,
-                                isLoading: vm.isLoading,
-                                seeAllAction: { container.jumpToDiscover(genre: topUserGenres.first) }
-                            )
-
-                            remoteCarouselSection(
-                                title: "Свежие обновления глав",
-                                subtitle: "Недавно загруженные главы на русском языке",
-                                items: vm.recentlyUpdatedTitles,
-                                isLoading: vm.isLoading,
-                                seeAllAction: { container.jumpToDiscover() }
-                            )
                         }
                     }
+                    .padding(.vertical, DesignTokens.Spacing.sm)
+                    .padding(.bottom, DesignTokens.Spacing.xl)
                 }
-                .padding(.vertical, DesignTokens.Spacing.sm)
-                .padding(.bottom, DesignTokens.Spacing.lg)
             }
             .navigationTitle("MangaFlow")
             .navigationDestination(for: Manga.self) { manga in
@@ -157,12 +183,15 @@ struct HomeView: View {
                 Circle()
                     .fill(Color.accentColor.opacity(0.16))
                     .frame(width: 46, height: 46)
+                Circle()
+                    .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 0.67)
+                    .frame(width: 46, height: 46)
                 Image(systemName: container.preferences.avatarSymbol)
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
             }
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 2.5) {
                 HStack(spacing: 6) {
                     Text("Привет, \(container.preferences.displayName)")
                         .font(.system(size: 16, weight: .semibold, design: .rounded))
@@ -179,19 +208,90 @@ struct HomeView: View {
             Spacer()
 
             Button {
+                Haptics.selection()
                 container.jumpToDiscover()
             } label: {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.primary)
-                    .frame(width: 36, height: 36)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .frame(width: 38, height: 38)
+                    .ios27Chip(isSelected: false)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.liquidGlassPress)
         }
         .padding(14)
-        .liquidGlassCard(cornerRadius: DesignTokens.Radius.md, elevation: .subtle, tint: .accentColor)
+        .ios27Glass(cornerRadius: DesignTokens.Radius.lg, prominence: .subtle, tint: .accentColor)
         .padding(.horizontal, DesignTokens.Spacing.md)
+    }
+
+    private func featuredSpotlightCard(manga: Manga) -> some View {
+        NavigationLink(value: manga) {
+            HStack(spacing: 16) {
+                CachedAsyncImage(url: manga.coverURL, contentMode: .fill) {
+                    DefaultCoverPlaceholder(title: manga.title)
+                }
+                .frame(width: 96, height: 138)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.67)
+                }
+                .shadow(color: .black.opacity(0.20), radius: 10, x: 0, y: 5)
+
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 6) {
+                        Text("ВЫБОР КАТАЛОГА")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .tracking(0.6)
+                            .foregroundStyle(Color.accentColor)
+                        Spacer(minLength: 4)
+                        if let rating = manga.formattedRating {
+                            HStack(spacing: 2.5) {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(.yellow)
+                                Text(rating)
+                                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                            }
+                        }
+                    }
+
+                    Text(manga.title)
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
+                    FlowLayout(spacing: 5, lineSpacing: 5) {
+                        TranslationStatusPill(status: manga.russianTranslationStatus, compact: false)
+                        StatusBadge(text: manga.category.displayName, tint: .secondary)
+                    }
+
+                    if manga.hasRussianSynopsis && !manga.synopsis.isEmpty {
+                        Text(manga.synopsis)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    } else if let enSyn = manga.englishSynopsis, !enSyn.isEmpty {
+                        Text(enSyn)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    } else if !manga.genres.isEmpty {
+                        Text(manga.genres.prefix(3).joined(separator: " • "))
+                            .font(.mfCaption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .padding(14)
+            .ios27Glass(cornerRadius: DesignTokens.Radius.lg, prominence: .regular, tint: .accentColor)
+            .padding(.horizontal, DesignTokens.Spacing.md)
+        }
+        .buttonStyle(.liquidGlassPress)
     }
 
     private var summarySubtitle: String {
@@ -200,7 +300,7 @@ struct HomeView: View {
         if activeCount > 0 {
             return "Читаете: \(activeCount) • Прочитано глав: \(totalCh)"
         }
-        return "Библиотека манги, манхвы и маньхуа на русском"
+        return "4 источника каталога • приоритет русского перевода"
     }
 
     private var continueReadingSection: some View {
@@ -248,10 +348,10 @@ struct HomeView: View {
                             MangaPosterCard(
                                 manga: saved.toDomainManga(),
                                 savedRecord: saved,
-                                fixedWidth: 124
+                                fixedWidth: 126
                             )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.liquidGlassPress)
                     }
                 }
                 .padding(.horizontal, DesignTokens.Spacing.md)
@@ -275,8 +375,8 @@ struct HomeView: View {
                         NavigationLink(value: CollectionRoute(id: collection.id)) {
                             HStack(spacing: 12) {
                                 ZStack {
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(Color.accentColor.opacity(0.16))
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .fill(Color.accentColor.opacity(0.15))
                                         .frame(width: 42, height: 42)
                                     Image(systemName: collection.iconSymbol)
                                         .font(.system(size: 18, weight: .semibold))
@@ -285,7 +385,7 @@ struct HomeView: View {
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(collection.name)
-                                        .font(.system(size: 15, weight: .semibold))
+                                        .font(.system(size: 15, weight: .semibold, design: .rounded))
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
                                     Text("\(collection.items.count) тайтлов")
@@ -295,9 +395,9 @@ struct HomeView: View {
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 12)
-                            .liquidGlassCard(cornerRadius: DesignTokens.Radius.md, elevation: .subtle)
+                            .ios27Glass(cornerRadius: DesignTokens.Radius.lg, prominence: .subtle)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.liquidGlassPress)
                     }
                 }
                 .padding(.horizontal, DesignTokens.Spacing.md)
@@ -335,7 +435,7 @@ struct HomeView: View {
                                     fixedWidth: 136
                                 )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.liquidGlassPress)
                         }
                     }
                     .padding(.horizontal, DesignTokens.Spacing.md)
@@ -381,34 +481,57 @@ struct HomeView: View {
 
         let domainManga = saved.toDomainManga()
         do {
-            let (availability, resolvedDexId) = try await container.readingService.loadChapterFeed(
+            let feedResult = try await container.readingService.loadChapterFeed(
                 for: domainManga,
                 preferredLanguage: container.preferences.contentLanguage
             )
+            let availability = feedResult.availability
+            let resolvedDexId = feedResult.resolvedMangaDexId
             if let resolvedDexId, saved.mangaDexId != resolvedDexId {
                 saved.mangaDexId = resolvedDexId
                 try? modelContext.save()
             }
 
             if case .available(let chapters, _) = availability {
-                let readable = chapters.filter(\.isDirectlyReadableInApp)
+                let groups = ChapterDeduplicationEngine.buildChapterGroups(
+                    from: chapters,
+                    preferredLanguage: container.preferences.contentLanguage,
+                    preferredGroupKey: saved.preferredTranslationGroupKey,
+                    perChapterSelection: saved.chapterTranslationOverrides
+                )
+                let deduplicatedReadable = groups.compactMap { group in
+                    if group.selectedChapter.isDirectlyReadableInApp {
+                        return group.selectedChapter
+                    }
+                    return group.translations.first(where: \.isDirectlyReadableInApp)
+                }
                 if let lastId = saved.lastReadChapterId,
-                   let match = readable.first(where: { $0.id == lastId }) {
+                   let matchGroup = groups.first(where: { g in g.translations.contains(where: { $0.id == lastId }) }) {
+                    let targetChapter = matchGroup.selectedChapter.isDirectlyReadableInApp
+                        ? matchGroup.selectedChapter
+                        : (matchGroup.translations.first(where: \.isDirectlyReadableInApp) ?? matchGroup.selectedChapter)
+                    let resolvedStart = ResolvedChapterProgress(
+                        isCompleted: false,
+                        lastPageIndex: max(0, saved.lastReadPageIndex),
+                        totalPages: max(0, saved.lastReadTotalPages),
+                        updatedAt: saved.lastReadAt,
+                        sourceChapterId: lastId
+                    ).mappedStartPage(for: targetChapter)
                     container.presentReader(
                         ReaderLaunchContext(
                             manga: domainManga,
-                            initialChapter: match,
-                            allChapters: readable,
-                            startPageIndex: max(0, saved.lastReadPageIndex)
+                            initialChapter: targetChapter,
+                            allChapters: deduplicatedReadable,
+                            startPageIndex: max(0, resolvedStart)
                         )
                     )
                     return
-                } else if let nextTarget = readable.first(where: { ($0.number ?? 1) > Double(saved.chaptersRead) }) ?? readable.first {
+                } else if let nextTarget = deduplicatedReadable.first(where: { ($0.number ?? 1) > Double(saved.chaptersRead) }) ?? deduplicatedReadable.first {
                     container.presentReader(
                         ReaderLaunchContext(
                             manga: domainManga,
                             initialChapter: nextTarget,
-                            allChapters: readable,
+                            allChapters: deduplicatedReadable,
                             startPageIndex: 0
                         )
                     )
@@ -434,8 +557,12 @@ private struct ContinueReadingCard: View {
                 CachedAsyncImage(url: saved.coverURL, contentMode: .fill) {
                     DefaultCoverPlaceholder(title: saved.title)
                 }
-                .frame(width: 72, height: 102)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .frame(width: 72, height: 104)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.5)
+                }
             }
             .buttonStyle(.plain)
 
@@ -443,7 +570,7 @@ private struct ContinueReadingCard: View {
                 NavigationLink(value: saved.toDomainManga()) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(saved.title)
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold, design: .rounded))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
 
@@ -475,11 +602,11 @@ private struct ContinueReadingCard: View {
                                 .font(.system(size: 12.5, weight: .semibold))
                         }
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color.accentColor.gradient, in: Capsule(style: .continuous))
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 6.5)
+                        .ios27Chip(isSelected: true)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.liquidGlassPress)
                     .disabled(isResuming)
 
                     Button(action: onIncrementChapter) {
@@ -487,17 +614,17 @@ private struct ContinueReadingCard: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.primary)
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(.ultraThinMaterial, in: Capsule(style: .continuous))
+                            .padding(.vertical, 6.5)
+                            .ios27Chip(isSelected: false)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.liquidGlassPress)
                 }
                 .padding(.top, 2)
             }
         }
         .padding(12)
-        .frame(width: 288, alignment: .leading)
-        .liquidGlassCard(cornerRadius: DesignTokens.Radius.md, elevation: .regular)
+        .frame(width: 292, alignment: .leading)
+        .ios27Glass(cornerRadius: DesignTokens.Radius.lg, prominence: .regular)
     }
 
     private var resumeSubtitle: String {

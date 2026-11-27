@@ -30,16 +30,45 @@ enum DiscoverSortOption: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+enum TranslationAvailabilityFilter: String, CaseIterable, Codable, Identifiable {
+    case withTranslatedChapters = "withChapters"
+    case allCatalog = "allCatalog"
+    case russianLicensed = "russianLicensed"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .withTranslatedChapters: return "С главами на выбранном языке"
+        case .allCatalog: return "Весь мульти-каталог"
+        case .russianLicensed: return "С официальным изданием в РФ"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .withTranslatedChapters: return "С главами"
+        case .allCatalog: return "Все источники"
+        case .russianLicensed: return "Лицензия РФ"
+        }
+    }
+}
+
 struct SearchFilters: Equatable, Codable {
     var query: String = ""
     var language: ContentLanguage = .russian
-    var requireTranslatedChapters: Bool = true
+    var availabilityFilter: TranslationAvailabilityFilter = .withTranslatedChapters
     var selectedGenres: Set<String> = []
     var category: MangaCategory? = nil
     var status: PublicationStatus? = nil
     var releaseYear: Int? = nil
     var minimumRating: Double? = nil // 0 ... 10
     var sortBy: DiscoverSortOption = .popularity
+
+    var requireTranslatedChapters: Bool {
+        get { availabilityFilter == .withTranslatedChapters }
+        set { availabilityFilter = newValue ? .withTranslatedChapters : .allCatalog }
+    }
 
     var hasActiveFilters: Bool {
         !selectedGenres.isEmpty
@@ -48,7 +77,7 @@ struct SearchFilters: Equatable, Codable {
             || releaseYear != nil
             || (minimumRating != nil && (minimumRating ?? 0) > 0)
             || language != .russian
-            || !requireTranslatedChapters
+            || availabilityFilter != .withTranslatedChapters
             || sortBy != .popularity
     }
 
@@ -60,12 +89,13 @@ struct SearchFilters: Equatable, Codable {
         if releaseYear != nil { count += 1 }
         if let minimumRating, minimumRating > 0 { count += 1 }
         if language != .russian { count += 1 }
+        if availabilityFilter != .withTranslatedChapters { count += 1 }
         return count
     }
 
     mutating func reset() {
         language = .russian
-        requireTranslatedChapters = true
+        availabilityFilter = .withTranslatedChapters
         selectedGenres.removeAll()
         category = nil
         status = nil
@@ -77,7 +107,8 @@ struct SearchFilters: Equatable, Codable {
     static let availableGenres: [String] = [
         "Экшен", "Приключения", "Комедия", "Драма", "Фэнтези",
         "Ужасы", "Детектив", "Психология", "Романтика", "Фантастика",
-        "Повседневность", "Спорт", "Сверхъестественное", "Триллер"
+        "Повседневность", "Спорт", "Сверхъестественное", "Триллер",
+        "Исекай", "Боевые искусства", "История", "Школа"
     ]
 }
 
@@ -85,4 +116,17 @@ struct PaginatedMangaResponse {
     let items: [Manga]
     let currentPage: Int
     let hasNextPage: Bool
+    let activeProviders: [MetadataSourceKind]
+
+    init(
+        items: [Manga],
+        currentPage: Int,
+        hasNextPage: Bool,
+        activeProviders: [MetadataSourceKind] = []
+    ) {
+        self.items = items
+        self.currentPage = currentPage
+        self.hasNextPage = hasNextPage
+        self.activeProviders = activeProviders
+    }
 }

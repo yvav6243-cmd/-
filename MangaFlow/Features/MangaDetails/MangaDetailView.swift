@@ -18,6 +18,7 @@ struct MangaDetailView: View {
     @State private var isDescriptionExpanded = false
     @State private var showOriginalFallbackSynopsis = false
     @State private var collectionTargetRecord: SavedManga?
+    @State private var translationPickerGroup: ChapterGroup?
     @State private var showImportChapterSheet = false
     @State private var showCoverPreview = false
     @State private var showManualChapterAlert = false
@@ -35,9 +36,8 @@ struct MangaDetailView: View {
         allSaved.first(where: { $0.mangaId == activeManga.id })
     }
 
-    private var progressByChapterId: [String: ChapterProgressRecord] {
-        let filtered = allChapterProgress.filter { $0.mangaId == activeManga.id }
-        return Dictionary(uniqueKeysWithValues: filtered.map { ($0.chapterId, $0) })
+    private var mangaProgressRecords: [ChapterProgressRecord] {
+        allChapterProgress.filter { $0.mangaId == activeManga.id }
     }
 
     private var mangaSessions: [ReadingSessionRecord] {
@@ -45,21 +45,31 @@ struct MangaDetailView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
-                heroHeaderSection
-                actionButtonsBar
-                metadataStatsStrip
-                trackerCardSection
-                synopsisSection
-                genresAndCreatorsSection
-                chaptersSection
+        ZStack {
+            AdaptiveAppCanvas(accent: container.preferences.accentPalette.color)
 
-                if !mangaSessions.isEmpty {
-                    mangaReadingHistorySection
+            ScrollView {
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
+                    heroHeaderSection
+                    actionButtonsBar
+                    metadataStatsStrip
+                    translationAvailabilityCard
+                    trackerCardSection
+                    synopsisSection
+                    genresAndCreatorsSection
+                    chaptersSection
+
+                    if !mangaSessions.isEmpty {
+                        mangaReadingHistorySection
+                    }
+                }
+                .padding(.bottom, DesignTokens.Spacing.xl)
+            }
+            .refreshable {
+                if let vm = viewModel {
+                    _ = await vm.reload(forceRefresh: true)
                 }
             }
-            .padding(.bottom, DesignTokens.Spacing.xl)
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -83,6 +93,29 @@ struct MangaDetailView: View {
         .sheet(item: $collectionTargetRecord) { record in
             CollectionPickerSheet(savedManga: record)
                 .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $translationPickerGroup) { group in
+            if let vm = viewModel {
+                let currentGroup = vm.deduplicatedGroupsAscending.first(where: { $0.id == group.id }) ?? group
+                ChapterTranslationPickerSheet(
+                    group: currentGroup,
+                    progress: resolvedProgress(for: currentGroup),
+                    defaultTeamKey: vm.preferredTeamKey,
+                    onSelectForChapter: { chosen in
+                        selectTranslation(chosen, for: currentGroup, vm: vm)
+                    },
+                    onSetDefaultTeam: { chosen in
+                        setDefaultTranslationTeam(from: chosen, vm: vm)
+                    },
+                    onClearDefaultTeam: {
+                        clearDefaultTranslationTeam(vm: vm)
+                    },
+                    onOpenChapter: { chosen in
+                        openChapterInReader(chosen, group: currentGroup)
+                    }
+                )
+                .presentationDetents([.medium, .large])
+            }
         }
         .sheet(isPresented: $showImportChapterSheet) {
             LocalChapterImportSheet(manga: activeManga) {
@@ -121,6 +154,9 @@ struct MangaDetailView: View {
                 viewModel = MangaDetailViewModel(
                     manga: initialManga,
                     initialLanguage: container.preferences.contentLanguage,
+                    savedPreferenceKey: savedRecord?.preferredTranslationGroupKey,
+                    savedPreferenceName: savedRecord?.preferredTranslationGroupName,
+                    savedChapterOverrides: savedRecord?.chapterTranslationOverrides ?? [:],
                     mangaService: container.mangaService,
                     readingService: container.readingService
                 )
@@ -144,21 +180,22 @@ struct MangaDetailView: View {
                 CachedAsyncImage(url: activeManga.bannerURL ?? activeManga.coverURL, contentMode: .fill) {
                     Color.secondary.opacity(0.15)
                 }
-                .frame(height: 256)
+                .frame(height: 262)
                 .clipped()
-                .blur(radius: activeManga.bannerURL == nil ? 20 : 6)
+                .blur(radius: activeManga.bannerURL == nil ? 22 : 7)
+                .opacity(0.85)
 
                 LinearGradient(
-                    colors: [
-                        Color(.systemBackground).opacity(0.15),
-                        Color(.systemBackground).opacity(0.75),
-                        Color(.systemBackground)
+                    stops: [
+                        .init(color: Color(.systemGroupedBackground).opacity(0.12), location: 0.0),
+                        .init(color: Color(.systemGroupedBackground).opacity(0.72), location: 0.65),
+                        .init(color: Color(.systemGroupedBackground), location: 1.0)
                     ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
             }
-            .frame(height: 256)
+            .frame(height: 262)
 
             HStack(alignment: .bottom, spacing: 16) {
                 Button {
@@ -167,33 +204,35 @@ struct MangaDetailView: View {
                     CachedAsyncImage(url: activeManga.coverURL, contentMode: .fill) {
                         DefaultCoverPlaceholder(title: activeManga.title)
                     }
-                    .frame(width: 118, height: 168)
-                    .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.sm, style: .continuous))
+                    .frame(width: 118, height: 170)
+                    .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous))
                     .overlay {
-                        RoundedRectangle(cornerRadius: DesignTokens.Radius.sm, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.36), lineWidth: 0.8)
                     }
-                    .shadow(color: .black.opacity(0.28), radius: 12, x: 0, y: 6)
+                    .shadow(color: .black.opacity(0.28), radius: 14, x: 0, y: 7)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.liquidGlassPress)
 
                 VStack(alignment: .leading, spacing: 6) {
                     FlowLayout(spacing: 6, lineSpacing: 6) {
                         StatusBadge(text: activeManga.category.displayName, tint: .accentColor)
                         StatusBadge(text: activeManga.status.displayName, tint: .secondary)
-                        if !activeManga.hasRussianTitle {
-                            StatusBadge(text: "Без рус. названия", tint: .orange)
+                        if let titleLangBadge = activeManga.displayTitleLanguage.detailBadgeText {
+                            StatusBadge(
+                                text: titleLangBadge,
+                                tint: activeManga.isOriginalOnlyTitle ? .orange : .secondary
+                            )
                         }
                     }
 
                     Text(activeManga.title)
-                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .font(.system(size: 21, weight: .bold, design: .rounded))
                         .foregroundStyle(.primary)
                         .lineLimit(3)
 
-                    if let orig = activeManga.originalTitle,
-                       orig.caseInsensitiveCompare(activeManga.title) != .orderedSame {
-                        Text(orig)
+                    if let secondary = activeManga.secondaryDisplayTitle {
+                        Text(secondary)
                             .font(.mfCaption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -212,22 +251,22 @@ struct MangaDetailView: View {
 
     private var actionButtonsBar: some View {
         HStack(spacing: 10) {
-            if let primaryReadable = nextReadableChapter {
+            if let nextGroup = nextUnreadChapterGroup {
                 Button {
-                    openChapterInReader(primaryReadable)
+                    openChapterInReader(nextGroup.selectedChapter, group: nextGroup)
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "book.pages.fill")
-                        Text(resumeButtonLabel(for: primaryReadable))
+                        Text(resumeButtonLabel(for: nextGroup))
                             .fontWeight(.semibold)
                     }
                     .font(.system(size: 15))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.sm, style: .continuous))
+                    .padding(.vertical, 13)
+                    .ios27Chip(isSelected: true)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.liquidGlassPress)
             }
 
             Menu {
@@ -262,10 +301,10 @@ struct MangaDetailView: View {
                 }
                 .font(.system(size: 14))
                 .foregroundStyle(savedRecord?.readingStatus != nil ? Color.accentColor : .primary)
-                .frame(maxWidth: nextReadableChapter == nil ? .infinity : nil)
+                .frame(maxWidth: nextUnreadChapterGroup == nil ? .infinity : nil)
                 .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .liquidGlassCard(cornerRadius: DesignTokens.Radius.sm, elevation: .subtle)
+                .padding(.vertical, 13)
+                .ios27Glass(cornerRadius: DesignTokens.Radius.pill, prominence: .subtle)
             }
         }
         .padding(.horizontal, DesignTokens.Spacing.md)
@@ -273,7 +312,7 @@ struct MangaDetailView: View {
 
     private var metadataStatsStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 metadataStatPill(
                     label: "Рейтинг",
                     value: activeManga.formattedRating.map { "★ \($0)" } ?? "—"
@@ -310,7 +349,151 @@ struct MangaDetailView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .liquidGlassCard(cornerRadius: DesignTokens.Radius.sm, elevation: .subtle)
+        .ios27Glass(cornerRadius: DesignTokens.Radius.md, prominence: .subtle)
+    }
+
+    @ViewBuilder
+    private var translationAvailabilityCard: some View {
+        let activeStatus = viewModel?.chapterSummary?.translationStatus ?? activeManga.russianTranslationStatus
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label("Статус перевода и каталог глав", systemImage: "globe.europe.africa.fill")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                Spacer()
+                if viewModel?.isLoadingChapters == true || viewModel?.isRefreshingChapters == true {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    TranslationStatusPill(status: activeStatus, compact: false)
+                }
+            }
+
+            if let summary = viewModel?.chapterSummary {
+                HStack(alignment: .top, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Доступно глав")
+                            .font(.mfMicro)
+                            .foregroundStyle(.secondary)
+                        if let totalKnown = summary.providerReportedTotalChapters, totalKnown > 0 {
+                            Text("\(summary.totalUniqueChapters) / \(totalKnown) (\(summary.language.shortBadge))")
+                                .font(.system(size: 14, weight: .bold, design: .rounded))
+                        } else {
+                            Text("\(summary.totalUniqueChapters) гл. (\(summary.language.shortBadge))")
+                                .font(.system(size: 14, weight: .bold, design: .rounded))
+                        }
+                        if summary.providerReportedReleaseCount > summary.totalUniqueChapters {
+                            Text("\(summary.providerReportedReleaseCount) релизов • \(summary.pagesFetched) стр. API")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if let latest = summary.latestChapterNumberText {
+                        Divider().frame(height: 32)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Последняя глава")
+                                .font(.mfMicro)
+                                .foregroundStyle(.secondary)
+                            Text("Гл. \(latest)")
+                                .font(.system(size: 14, weight: .bold, design: .rounded))
+                            if let src = summary.latestChapterSource {
+                                Text(src.displayName)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                    }
+
+                    if !summary.translationGroups.isEmpty {
+                        Divider().frame(height: 32)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Команды")
+                                .font(.mfMicro)
+                                .foregroundStyle(.secondary)
+                            Text("\(summary.translationGroups.count)")
+                                .font(.system(size: 14, weight: .bold, design: .rounded))
+                            if summary.decimalAndSpecialCount > 0 {
+                                Text("+\(summary.decimalAndSpecialCount) доп./спец.")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                // Honest partial catalog / missing chapters / pagination diagnostics
+                if summary.failedPageCount > 0 {
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.orange)
+                        Text("Не удалось загрузить \(summary.failedPageCount) стр. списка глав от источника. Нажмите «Обновить» для повторной загрузки.")
+                            .font(.mfMicro)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(9)
+                    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                } else if summary.isTruncatedByProviderLimit {
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.orange)
+                        Text("Источник ограничивает выдачу API (\(summary.providerReportedReleaseCount) релизов). Загружены начальные и новейшие главы.")
+                            .font(.mfMicro)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(9)
+                    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                } else if summary.isPartialCatalog && summary.missingRegularChapterCount > 0 && summary.totalUniqueChapters > 0 {
+                    let sourceNames = summary.contentSources.isEmpty
+                        ? "MangaDex"
+                        : summary.contentSources.map(\.displayName).joined(separator: ", ")
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.accentColor)
+                        Text("Неполный каталог у источника (\(sourceNames)): в диапазоне отсутствует около \(summary.missingRegularChapterCount) гл. Все доступные \(summary.totalUniqueChapters) гл. загружены полностью (\(summary.pagesFetched) стр. API).")
+                            .font(.mfMicro)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(9)
+                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                if let latestTeam = summary.latestChapterTeam, let latestNum = summary.latestChapterNumberText {
+                    HStack(spacing: 5) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                        let pubSuffix = summary.latestChapterPublishedAt.map { " • \(DateFormatters.relativeString(from: $0))" } ?? ""
+                        Text("Крайняя: Гл. \(latestNum) — \(latestTeam)\(pubSuffix)")
+                            .font(.mfMicro)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            HStack(spacing: 6) {
+                Image(systemName: "square.stack.3d.up.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Text("Метаданные: \(activeManga.contributingSources.map(\.shortBadgeName).joined(separator: " • "))")
+                    .font(.mfMicro)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                if let summary = viewModel?.chapterSummary {
+                    Text("Пров. \(DateFormatters.relativeString(from: summary.lastRefreshedAt))")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+        .padding(15)
+        .ios27Glass(cornerRadius: DesignTokens.Radius.lg, prominence: .subtle)
+        .padding(.horizontal, DesignTokens.Spacing.md)
     }
 
     private var trackerCardSection: some View {
@@ -351,9 +534,9 @@ struct MangaDetailView: View {
                         Image(systemName: "minus")
                             .font(.system(size: 13, weight: .bold))
                             .frame(width: 34, height: 34)
-                            .background(.ultraThinMaterial, in: Circle())
+                            .ios27Chip(isSelected: false)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.liquidGlassPress)
                     .disabled((savedRecord?.chaptersRead ?? 0) <= 0)
 
                     Button {
@@ -368,9 +551,9 @@ struct MangaDetailView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 14)
                         .frame(height: 34)
-                        .background(Color.accentColor.gradient, in: Capsule(style: .continuous))
+                        .ios27Chip(isSelected: true)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.liquidGlassPress)
                 }
             }
 
@@ -416,7 +599,7 @@ struct MangaDetailView: View {
             }
         }
         .padding(16)
-        .liquidGlassCard(cornerRadius: DesignTokens.Radius.md, elevation: .regular)
+        .ios27Glass(cornerRadius: DesignTokens.Radius.lg, prominence: .regular)
         .padding(.horizontal, DesignTokens.Spacing.md)
     }
 
@@ -443,12 +626,40 @@ struct MangaDetailView: View {
                     }
                     .buttonStyle(.plain)
                 }
+            } else if let enSynopsis = activeManga.englishSynopsis, !enSynopsis.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 5) {
+                        StatusBadge(text: "EN", tint: .secondary)
+                        Text("Русское описание отсутствует — показан оригинал на английском")
+                            .font(.mfMicro)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Text(enSynopsis)
+                        .font(container.preferences.useEditorialDescriptionFont ? .mfEditorialBody : .mfBody)
+                        .foregroundStyle(.primary.opacity(0.88))
+                        .lineSpacing(4)
+                        .lineLimit(isDescriptionExpanded ? nil : 4)
+
+                    if enSynopsis.count > 200 {
+                        Button {
+                            withAnimation(.snappy) {
+                                isDescriptionExpanded.toggle()
+                            }
+                        } label: {
+                            Text(isDescriptionExpanded ? "Свернуть" : "Читать полностью")
+                                .font(.mfSubtitle)
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
                         Image(systemName: "globe")
                             .foregroundStyle(.orange)
-                        Text("Описание на русском языке отсутствует в открытых каталогах.")
+                        Text("Описание на русском и английском языках недоступно в открытых каталогах.")
                             .font(.mfCaption)
                             .foregroundStyle(.secondary)
                     }
@@ -459,7 +670,7 @@ struct MangaDetailView: View {
                                 showOriginalFallbackSynopsis.toggle()
                             }
                         } label: {
-                            Text(showOriginalFallbackSynopsis ? "Скрыть иностранное описание" : "Показать описание на языке источника")
+                            Text(showOriginalFallbackSynopsis ? "Скрыть оригинальное описание" : "Показать оригинальное описание")
                                 .font(.mfCaption)
                                 .foregroundStyle(Color.accentColor)
                         }
@@ -470,7 +681,7 @@ struct MangaDetailView: View {
                                 .font(.mfCaption)
                                 .foregroundStyle(.secondary)
                                 .padding(10)
-                                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .ios27Glass(cornerRadius: DesignTokens.Radius.sm, prominence: .subtle)
                         }
                     }
                 }
@@ -478,7 +689,7 @@ struct MangaDetailView: View {
 
             if !activeManga.subtitleTitles.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Оригинальные и альтернативные названия")
+                    Text("Альтернативные и оригинальные названия")
                         .font(.mfCaption)
                         .foregroundStyle(.secondary)
                         .padding(.top, 6)
@@ -525,7 +736,7 @@ struct MangaDetailView: View {
                                 .font(.mfCaption)
                                 .foregroundStyle(.secondary)
                             Text(activeManga.russianLicensors.joined(separator: ", "))
-                                .font(.system(size: 14, weight: .medium))
+                                .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(Color.accentColor)
                         }
                     }
@@ -550,7 +761,7 @@ struct MangaDetailView: View {
                                     .padding(.vertical, 6)
                                     .background(Color.accentColor.opacity(0.13), in: Capsule(style: .continuous))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.liquidGlassPress)
                         }
 
                         ForEach(activeManga.tags.prefix(10), id: \.self) { tag in
@@ -568,6 +779,8 @@ struct MangaDetailView: View {
         .padding(.horizontal, DesignTokens.Spacing.md)
     }
 
+    // MARK: - Redesigned Deduplicated Chapter List
+
     @ViewBuilder
     private var chaptersSection: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -580,50 +793,38 @@ struct MangaDetailView: View {
                 Spacer()
 
                 if let vm = viewModel {
-                    Menu {
-                        Section("Язык глав") {
-                            ForEach(ContentLanguage.allCases) { lang in
-                                Button {
-                                    Task { await vm.changeLanguage(lang) }
-                                } label: {
-                                    Label(
-                                        lang.displayName,
-                                        systemImage: vm.selectedLanguage == lang ? "checkmark" : "globe"
-                                    )
-                                }
+                    Button {
+                        Haptics.selection()
+                        Task { _ = await vm.refreshChapters() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if vm.isRefreshingChapters {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 11, weight: .semibold))
                             }
+                            Text("Обновить")
+                                .font(.mfCaption)
+                                .fontWeight(.semibold)
                         }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .ios27Chip(isSelected: false)
+                    }
+                    .buttonStyle(.liquidGlassPress)
+                    .disabled(vm.isLoadingChapters || vm.isRefreshingChapters)
 
-                        if !vm.availableTranslationGroups.isEmpty {
-                            Section("Команды перевода") {
-                                Button {
-                                    vm.groupSelection = .deduplicatedPrimary
-                                } label: {
-                                    Label(
-                                        "По порядку (основной)",
-                                        systemImage: vm.groupSelection == .deduplicatedPrimary ? "checkmark" : "square.stack"
-                                    )
-                                }
-
-                                Button {
-                                    vm.groupSelection = .allReleases
-                                } label: {
-                                    Label(
-                                        "Все варианты перевода",
-                                        systemImage: vm.groupSelection == .allReleases ? "checkmark" : "person.2"
-                                    )
-                                }
-
-                                ForEach(vm.availableTranslationGroups, id: \.self) { team in
-                                    Button {
-                                        vm.groupSelection = .specificGroup(team)
-                                    } label: {
-                                        Label(
-                                            team,
-                                            systemImage: vm.groupSelection == .specificGroup(team) ? "checkmark" : "person.text.rectangle"
-                                        )
-                                    }
-                                }
+                    Menu {
+                        ForEach(ContentLanguage.allCases) { lang in
+                            Button {
+                                Task { await vm.changeLanguage(lang) }
+                            } label: {
+                                Label(
+                                    lang.displayName,
+                                    systemImage: vm.selectedLanguage == lang ? "checkmark" : "globe"
+                                )
                             }
                         }
                     } label: {
@@ -636,7 +837,7 @@ struct MangaDetailView: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .liquidGlassPill()
+                        .ios27Chip(isSelected: false)
                     }
                 }
 
@@ -647,47 +848,77 @@ struct MangaDetailView: View {
                         .font(.mfCaption)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .liquidGlassPill()
+                        .ios27Chip(isSelected: false)
                 }
-                .buttonStyle(.plain)
-
-                if let vm = viewModel, !vm.displayedChapters.isEmpty {
-                    Button {
-                        Haptics.selection()
-                        vm.sortChaptersDescending.toggle()
-                    } label: {
-                        Image(systemName: vm.sortChaptersDescending ? "arrow.down" : "arrow.up")
-                            .font(.system(size: 12, weight: .bold))
-                            .frame(width: 30, height: 30)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                }
+                .buttonStyle(.liquidGlassPress)
             }
             .padding(.horizontal, DesignTokens.Spacing.md)
 
             if let vm = viewModel {
-                if vm.isLoadingChapters {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text("Поиск глав на языке «\(vm.selectedLanguage.displayName)»…")
-                            .font(.mfCaption)
+                if let notice = vm.lastRefreshNotice, !vm.isRefreshingChapters, !vm.isLoadingChapters {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.green)
+                        Text(notice)
+                            .font(.mfMicro)
                             .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            vm.lastRefreshNotice = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .ios27Glass(cornerRadius: DesignTokens.Radius.sm, prominence: .subtle)
+                    .padding(.horizontal, DesignTokens.Spacing.md)
+                }
+
+                if vm.isLoadingChapters {
+                    VStack(spacing: 10) {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            if vm.expectedReleaseCount > 0 {
+                                Text("Загрузка всех глав (\(vm.selectedLanguage.shortBadge)): \(vm.loadedReleaseCount) из \(vm.expectedReleaseCount)…")
+                                    .font(.mfCaption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("Полная загрузка и группировка глав (\(vm.selectedLanguage.displayName))…")
+                                    .font(.mfCaption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if vm.expectedReleaseCount > 0 {
+                            ProgressView(
+                                value: min(1.0, Double(vm.loadedReleaseCount) / Double(max(1, vm.expectedReleaseCount)))
+                            )
+                            .tint(Color.accentColor)
+                            .padding(.horizontal, 32)
+                        }
                     }
                     .frame(maxWidth: .infinity)
                     .padding(24)
                 } else if let err = vm.chapterErrorMessage {
                     ErrorStateView(message: err) {
-                        Task { _ = await vm.reloadChaptersOnly() }
+                        Task { _ = await vm.reloadChaptersOnly(forceRefresh: true) }
                     }
                     .padding(.horizontal, DesignTokens.Spacing.md)
                 } else {
                     switch vm.chapterAvailability {
                     case .available:
-                        chapterListRows(chapters: vm.displayedChapters)
+                        chapterToolbarControls(vm: vm)
+                        nextUnreadShortcutCard(vm: vm)
+                        chapterGroupListRows(vm: vm)
                     case .externalOnly(_, let links):
                         externalPublisherNotice(links: links)
-                        chapterListRows(chapters: vm.displayedChapters)
+                        chapterToolbarControls(vm: vm)
+                        chapterGroupListRows(vm: vm)
                     case .unavailableInLanguage(let reqLang, let reason, let otherLangs, let links):
                         unavailableRussianNoticeCard(
                             requestedLanguage: reqLang,
@@ -705,85 +936,238 @@ struct MangaDetailView: View {
         }
     }
 
-    private func chapterListRows(chapters: [Chapter]) -> some View {
-        LazyVStack(spacing: 8) {
-            ForEach(chapters) { chapter in
-                let prog = progressByChapterId[chapter.id]
-                let isRead = (prog?.isCompleted ?? false)
-                    || (chapter.number != nil && Int(chapter.number ?? 0) <= (savedRecord?.chaptersRead ?? 0) && (savedRecord?.chaptersRead ?? 0) > 0)
+    @ViewBuilder
+    private func chapterToolbarControls(vm: MangaDetailViewModel) -> some View {
+        @Bindable var bindableVM = vm
 
-                HStack(spacing: 12) {
+        VStack(spacing: 10) {
+            // Chapter Search Bar
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.secondary)
+
+                TextField("Поиск по номеру, названию или команде…", text: $bindableVM.chapterSearchQuery)
+                    .font(.system(size: 14))
+                    .autocorrectionDisabled()
+
+                if !vm.chapterSearchQuery.isEmpty {
                     Button {
-                        if chapter.isDirectlyReadableInApp {
-                            openChapterInReader(chapter)
-                        } else if let ext = chapter.externalURL {
-                            openURL(ext)
+                        vm.chapterSearchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .ios27Glass(cornerRadius: DesignTokens.Radius.md, prominence: .subtle)
+
+            // Sort + Default Translation Team bar
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    // 3-way chapter sorting
+                    Menu {
+                        ForEach(ChapterSortOrder.allCases) { order in
+                            Button {
+                                Haptics.selection()
+                                withAnimation(.snappy) {
+                                    vm.chapterSortOrder = order
+                                }
+                            } label: {
+                                Label(
+                                    order.rawValue,
+                                    systemImage: vm.chapterSortOrder == order ? "checkmark" : order.icon
+                                )
+                            }
                         }
                     } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: isRead ? "checkmark.circle.fill" : (chapter.isDirectlyReadableInApp ? "book.circle.fill" : "arrow.up.right.circle.fill"))
-                                .font(.system(size: 20))
-                                .foregroundStyle(isRead ? .green : Color.accentColor)
+                        HStack(spacing: 5) {
+                            Image(systemName: vm.chapterSortOrder.icon)
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(vm.chapterSortOrder.rawValue)
+                                .font(.mfCaption)
+                                .fontWeight(.semibold)
+                        }
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .ios27Chip(isSelected: false)
+                    }
 
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(chapter.displayTitle)
-                                    .font(.system(size: 14.5, weight: .semibold))
-                                    .foregroundStyle(isRead ? .secondary : .primary)
-                                    .lineLimit(1)
-
-                                HStack(spacing: 6) {
-                                    Text(chapter.translationTeamDisplay)
-
-                                    if let pub = chapter.publishedAt {
-                                        Text("• \(DateFormatters.relativeString(from: pub))")
-                                    }
-
-                                    if let prog, !prog.isCompleted, prog.lastPageIndex > 0, prog.totalPages > 0 {
-                                        Text("• Стр. \(prog.lastPageIndex + 1)/\(prog.totalPages)")
-                                            .foregroundStyle(Color.accentColor)
-                                    }
-                                }
-                                .font(.mfMicro)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                    // Default translation team preference selector
+                    if vm.availableTranslationTeams.count > 1 {
+                        Menu {
+                            Button {
+                                Haptics.selection()
+                                clearDefaultTranslationTeam(vm: vm)
+                            } label: {
+                                Label(
+                                    "Автовыбор (лучший \(vm.selectedLanguage.shortBadge))",
+                                    systemImage: vm.preferredTeamKey == nil ? "checkmark" : "sparkles"
+                                )
                             }
 
-                            Spacer()
-                        }
-                    }
-                    .buttonStyle(.plain)
+                            Divider()
 
-                    Button {
-                        toggleChapterReadState(chapter: chapter, currentlyRead: isRead)
-                    } label: {
-                        Image(systemName: isRead ? "eye.slash" : "checkmark")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 30, height: 30)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(isRead ? "Отметить непрочитанной" : "Отметить прочитанной")
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
-                .liquidGlassCard(cornerRadius: DesignTokens.Radius.sm, elevation: .subtle)
-                .contextMenu {
-                    if chapter.deliveryKind == .localFiles {
-                        Button(role: .destructive) {
-                            LocalChapterStore.shared.deleteLocalChapter(
-                                mangaId: activeManga.id,
-                                chapterId: chapter.id
-                            )
-                            Task { _ = await viewModel?.reloadChaptersOnly() }
+                            ForEach(vm.availableTranslationTeams) { team in
+                                Button {
+                                    Haptics.selection()
+                                    setDefaultTranslationTeam(team, vm: vm)
+                                } label: {
+                                    Label(
+                                        "\(team.displayName) (\(team.chapterCount) гл.)",
+                                        systemImage: vm.preferredTeamKey == team.groupKey ? "checkmark" : "person.2"
+                                    )
+                                }
+                            }
                         } label: {
-                            Label("Удалить офлайн-главу", systemImage: "trash")
+                            HStack(spacing: 5) {
+                                Image(systemName: "person.2.fill")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text(vm.preferredTeamName.map { "Команда: \($0)" } ?? "Команда: Авто")
+                                    .font(.mfCaption)
+                                    .fontWeight(.semibold)
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(vm.preferredTeamKey != nil ? .white : .primary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .ios27Chip(isSelected: vm.preferredTeamKey != nil)
                         }
                     }
                 }
             }
         }
         .padding(.horizontal, DesignTokens.Spacing.md)
+    }
+
+    @ViewBuilder
+    private func nextUnreadShortcutCard(vm: MangaDetailViewModel) -> some View {
+        if vm.chapterSearchQuery.isEmpty, let nextGroup = nextUnreadChapterGroup {
+            let prog = resolvedProgress(for: nextGroup)
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Color.accentColor.opacity(0.15))
+                        .frame(width: 38, height: 38)
+                    Image(systemName: prog.hasPartialProgress ? "bookmark.fill" : "play.fill")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(Color.accentColor)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(prog.hasPartialProgress ? "Продолжить чтение" : "Следующая непрочитанная")
+                        .font(.mfMicro)
+                        .foregroundStyle(Color.accentColor)
+                    Text(nextGroup.primaryHeaderLabel + (nextGroup.title.map { " — \($0)" } ?? ""))
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Text(nextGroup.selectedChapter.translationTeamDisplay)
+                        if prog.hasPartialProgress && prog.totalPages > 0 {
+                            Text("• Стр. \(prog.lastPageIndex + 1)/\(prog.totalPages)")
+                        }
+                    }
+                    .font(.mfMicro)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+
+                Spacer()
+
+                Button {
+                    openChapterInReader(nextGroup.selectedChapter, group: nextGroup)
+                } label: {
+                    Text("Читать")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .ios27Chip(isSelected: true)
+                }
+                .buttonStyle(.liquidGlassPress)
+            }
+            .padding(12)
+            .ios27Glass(cornerRadius: DesignTokens.Radius.md, prominence: .subtle, tint: .accentColor)
+            .padding(.horizontal, DesignTokens.Spacing.md)
+        }
+    }
+
+    @ViewBuilder
+    private func chapterGroupListRows(vm: MangaDetailViewModel) -> some View {
+        let groups = vm.displayedGroups(progressLookup: resolvedProgress(for:))
+
+        if groups.isEmpty {
+            EmptyStateView(
+                icon: "doc.text.magnifyingglass",
+                title: "Главы не найдены",
+                message: "По запросу «\(vm.chapterSearchQuery)» совпадений нет.",
+                actionTitle: "Сбросить поиск",
+                action: { vm.chapterSearchQuery = "" }
+            )
+            .padding(.horizontal, DesignTokens.Spacing.md)
+        } else {
+            LazyVStack(spacing: 9) {
+                ForEach(groups) { group in
+                    let prog = resolvedProgress(for: group)
+                    ChapterGroupRow(
+                        group: group,
+                        progress: prog,
+                        isDefaultTeamSelected: vm.preferredTeamKey != nil
+                            && group.selectedChapter.normalizedTranslationGroupKey == vm.preferredTeamKey,
+                        onOpenPrimary: {
+                            if group.selectedChapter.isDirectlyReadableInApp {
+                                openChapterInReader(group.selectedChapter, group: group)
+                            } else if let ext = group.selectedChapter.externalURL {
+                                openURL(ext)
+                            }
+                        },
+                        onSelectTranslationTap: {
+                            Haptics.selection()
+                            translationPickerGroup = group
+                        },
+                        onToggleRead: {
+                            toggleGroupReadState(group: group, currentlyRead: prog.isCompleted)
+                        }
+                    )
+                    .contextMenu {
+                        Button {
+                            translationPickerGroup = group
+                        } label: {
+                            Label(
+                                "Выбрать перевод (\(group.translations.count))",
+                                systemImage: "person.2"
+                            )
+                        }
+
+                        Button {
+                            toggleGroupReadState(group: group, currentlyRead: prog.isCompleted)
+                        } label: {
+                            Label(
+                                prog.isCompleted ? "Отметить непрочитанной" : "Отметить прочитанной",
+                                systemImage: prog.isCompleted ? "eye.slash" : "checkmark.circle"
+                            )
+                        }
+
+                        if group.selectedChapter.deliveryKind == .localFiles {
+                            Button(role: .destructive) {
+                                LocalChapterStore.shared.deleteLocalChapter(
+                                    mangaId: activeManga.id,
+                                    chapterId: group.selectedChapter.id
+                                )
+                                Task { _ = await vm.reloadChaptersOnly() }
+                            } label: {
+                                Label("Удалить офлайн-главу", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, DesignTokens.Spacing.md)
+        }
     }
 
     private func externalPublisherNotice(links: [ExternalMangaLink]) -> some View {
@@ -796,7 +1180,7 @@ struct MangaDetailView: View {
                 .foregroundStyle(.secondary)
         }
         .padding(14)
-        .liquidGlassCard(cornerRadius: DesignTokens.Radius.sm, elevation: .subtle, tint: .accentColor)
+        .ios27Glass(cornerRadius: DesignTokens.Radius.md, prominence: .subtle, tint: .accentColor)
         .padding(.horizontal, DesignTokens.Spacing.md)
     }
 
@@ -859,12 +1243,12 @@ struct MangaDetailView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(Color.accentColor.gradient, in: Capsule(style: .continuous))
+                    .ios27Chip(isSelected: true)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.liquidGlassPress)
         }
         .padding(16)
-        .liquidGlassCard(cornerRadius: DesignTokens.Radius.md, elevation: .subtle, tint: .orange)
+        .ios27Glass(cornerRadius: DesignTokens.Radius.lg, prominence: .subtle, tint: .orange)
         .padding(.horizontal, DesignTokens.Spacing.md)
     }
 
@@ -889,12 +1273,12 @@ struct MangaDetailView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(Color.accentColor.gradient, in: Capsule(style: .continuous))
+                    .ios27Chip(isSelected: true)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.liquidGlassPress)
         }
         .padding(16)
-        .liquidGlassCard(cornerRadius: DesignTokens.Radius.md, elevation: .subtle)
+        .ios27Glass(cornerRadius: DesignTokens.Radius.lg, prominence: .subtle)
         .padding(.horizontal, DesignTokens.Spacing.md)
     }
 
@@ -919,21 +1303,29 @@ struct MangaDetailView: View {
                             .foregroundStyle(.secondary)
                     }
                     .padding(12)
-                    .liquidGlassCard(cornerRadius: DesignTokens.Radius.sm, elevation: .subtle)
+                    .ios27Glass(cornerRadius: DesignTokens.Radius.md, prominence: .subtle)
                 }
             }
             .padding(.horizontal, DesignTokens.Spacing.md)
         }
     }
 
-    // MARK: - Helpers
+    // MARK: - Helpers & Progress Persistence
+
+    private func resolvedProgress(for group: ChapterGroup) -> ResolvedChapterProgress {
+        ChapterDeduplicationEngine.resolveProgress(
+            for: group,
+            records: mangaProgressRecords,
+            fallbackChaptersReadCount: savedRecord?.chaptersRead ?? 0
+        )
+    }
 
     private var effectiveTotalChapters: Int? {
         if let total = activeManga.totalChapters, total > 0 {
             return total
         }
-        if let vm = viewModel, !vm.displayedChapters.isEmpty {
-            return vm.displayedChapters.count
+        if let vm = viewModel, !vm.deduplicatedGroupsAscending.isEmpty {
+            return vm.deduplicatedGroupsAscending.count
         }
         return nil
     }
@@ -948,44 +1340,30 @@ struct MangaDetailView: View {
 
     private var chapterSubtitle: String? {
         guard let vm = viewModel else { return nil }
-        if !vm.displayedChapters.isEmpty {
-            return "\(vm.displayedChapters.count) гл. (\(vm.selectedLanguage.shortBadge)) • \(vm.groupSelection.displayLabel)"
+        let count = vm.deduplicatedGroupsAscending.count
+        if count > 0 {
+            let teamCount = vm.availableTranslationTeams.count
+            if teamCount > 1 {
+                return "\(count) глав (\(vm.selectedLanguage.shortBadge)) • \(teamCount) команд перевода"
+            }
+            return "\(count) глав (\(vm.selectedLanguage.shortBadge))"
         }
         return nil
     }
 
-    private var nextReadableChapter: Chapter? {
-        guard let vm = viewModel else { return nil }
-        let ascending = vm.orderedReadableChaptersAscending
-        guard !ascending.isEmpty else { return nil }
-
-        if let lastId = savedRecord?.lastReadChapterId,
-           let lastMatch = ascending.first(where: { $0.id == lastId }) {
-            if let prog = progressByChapterId[lastId], prog.isCompleted {
-                if let idx = ascending.firstIndex(of: lastMatch), idx + 1 < ascending.count {
-                    return ascending[idx + 1]
-                }
-            }
-            return lastMatch
-        }
-
-        let readCount = savedRecord?.chaptersRead ?? 0
-        if readCount > 0 {
-            if let next = ascending.first(where: { ($0.number ?? 0) > Double(readCount) }) {
-                return next
-            }
-        }
-        return ascending.first
+    private var nextUnreadChapterGroup: ChapterGroup? {
+        viewModel?.nextUnreadGroup(progressLookup: resolvedProgress(for:))
     }
 
-    private func resumeButtonLabel(for chapter: Chapter) -> String {
-        if let prog = progressByChapterId[chapter.id], !prog.isCompleted, prog.lastPageIndex > 0 {
-            return "Продолжить \(chapter.shortLabel)"
+    private func resumeButtonLabel(for group: ChapterGroup) -> String {
+        let prog = resolvedProgress(for: group)
+        if prog.hasPartialProgress {
+            return "Продолжить \(group.selectedChapter.shortLabel)"
         }
         if (savedRecord?.chaptersRead ?? 0) > 0 {
-            return "Читать \(chapter.shortLabel)"
+            return "Читать \(group.selectedChapter.shortLabel)"
         }
-        return "Начать с \(chapter.shortLabel)"
+        return "Начать с \(group.selectedChapter.shortLabel)"
     }
 
     @discardableResult
@@ -997,6 +1375,60 @@ struct MangaDetailView: View {
         let created = SavedManga(manga: activeManga)
         modelContext.insert(created)
         return created
+    }
+
+    private func selectTranslation(_ chosen: Chapter, for group: ChapterGroup, vm: MangaDetailViewModel) {
+        let existingProgress = resolvedProgress(for: group)
+        vm.selectTranslation(chosen, for: group)
+
+        let record = ensureSavedRecord()
+        record.chapterTranslationOverrides = vm.perChapterOverrides
+
+        // Carry over existing reading progress to the newly selected translation without resetting it
+        if existingProgress.isCompleted || existingProgress.hasPartialProgress {
+            let mappedPage = existingProgress.mappedStartPage(for: chosen)
+            let targetTotal = chosen.pageCount ?? existingProgress.totalPages
+            upsertProgressRecord(
+                chapter: chosen,
+                canonicalKey: group.canonicalKey,
+                lastPageIndex: mappedPage,
+                totalPages: targetTotal,
+                isCompleted: existingProgress.isCompleted
+            )
+            if record.lastReadChapterId != nil && group.translations.contains(where: { $0.id == record.lastReadChapterId }) {
+                record.lastReadChapterId = chosen.id
+                record.lastReadPageIndex = mappedPage
+                record.lastReadTotalPages = targetTotal
+            }
+        }
+        try? modelContext.save()
+    }
+
+    private func setDefaultTranslationTeam(_ team: TranslationTeamOption, vm: MangaDetailViewModel) {
+        vm.setDefaultTeam(team)
+        let record = ensureSavedRecord()
+        record.preferredTranslationGroupKey = team.groupKey
+        record.preferredTranslationGroupName = team.displayName
+        record.chapterTranslationOverrides = [:]
+        try? modelContext.save()
+    }
+
+    private func setDefaultTranslationTeam(from chapter: Chapter, vm: MangaDetailViewModel) {
+        vm.setDefaultTeam(from: chapter)
+        let record = ensureSavedRecord()
+        record.preferredTranslationGroupKey = chapter.normalizedTranslationGroupKey
+        record.preferredTranslationGroupName = chapter.translationTeamDisplay
+        record.chapterTranslationOverrides = [:]
+        try? modelContext.save()
+    }
+
+    private func clearDefaultTranslationTeam(vm: MangaDetailViewModel) {
+        vm.setDefaultTeam(nil)
+        let record = ensureSavedRecord()
+        record.preferredTranslationGroupKey = nil
+        record.preferredTranslationGroupName = nil
+        record.chapterTranslationOverrides = [:]
+        try? modelContext.save()
     }
 
     private func toggleFavorite() {
@@ -1040,27 +1472,37 @@ struct MangaDetailView: View {
         try? modelContext.save()
     }
 
-    private func toggleChapterReadState(chapter: Chapter, currentlyRead: Bool) {
+    private func toggleGroupReadState(group: ChapterGroup, currentlyRead: Bool) {
         Haptics.selection()
         let record = ensureSavedRecord()
-        if let existing = progressByChapterId[chapter.id] {
-            existing.isCompleted = !currentlyRead
+        let targetCompleted = !currentlyRead
+
+        // Update all sibling translation progress records for this canonical chapter so switching teams stays consistent
+        let siblingIds = Set(group.translations.map(\.id))
+        var touchedSelected = false
+        for existing in mangaProgressRecords where siblingIds.contains(existing.chapterId) || existing.canonicalGroupKey == group.canonicalKey {
+            existing.isCompleted = targetCompleted
+            if !targetCompleted {
+                existing.lastPageIndex = 0
+            }
+            existing.canonicalGroupKey = group.canonicalKey
             existing.updatedAt = Date()
-        } else {
-            let prog = ChapterProgressRecord(
-                mangaId: activeManga.id,
-                chapterId: chapter.id,
-                chapterNumberText: chapter.numberText,
-                chapterNumberValue: chapter.number,
-                chapterTitle: chapter.title,
-                lastPageIndex: 0,
-                totalPages: chapter.pageCount ?? 0,
-                isCompleted: !currentlyRead
-            )
-            modelContext.insert(prog)
+            if existing.chapterId == group.selectedChapter.id {
+                touchedSelected = true
+            }
         }
 
-        if !currentlyRead, let num = chapter.number {
+        if !touchedSelected {
+            upsertProgressRecord(
+                chapter: group.selectedChapter,
+                canonicalKey: group.canonicalKey,
+                lastPageIndex: 0,
+                totalPages: group.selectedChapter.pageCount ?? 0,
+                isCompleted: targetCompleted
+            )
+        }
+
+        if targetCompleted, let num = group.sortNumber {
             let intNum = Int(num.rounded(.down))
             if intNum > record.chaptersRead {
                 record.chaptersRead = intNum
@@ -1073,15 +1515,59 @@ struct MangaDetailView: View {
         try? modelContext.save()
     }
 
-    private func openChapterInReader(_ chapter: Chapter) {
+    private func upsertProgressRecord(
+        chapter: Chapter,
+        canonicalKey: String,
+        lastPageIndex: Int,
+        totalPages: Int,
+        isCompleted: Bool
+    ) {
+        let key = "\(activeManga.id)::\(chapter.id)"
+        let descriptor = FetchDescriptor<ChapterProgressRecord>(
+            predicate: #Predicate { $0.chapterKey == key }
+        )
+        if let existing = (try? modelContext.fetch(descriptor).first)
+            ?? mangaProgressRecords.first(where: { $0.chapterKey == key }) {
+            existing.canonicalGroupKey = canonicalKey
+            existing.translationGroupId = chapter.translationGroupId
+            existing.lastPageIndex = lastPageIndex
+            existing.totalPages = max(existing.totalPages, totalPages)
+            existing.isCompleted = isCompleted
+            existing.updatedAt = Date()
+        } else {
+            let created = ChapterProgressRecord(
+                mangaId: activeManga.id,
+                chapterId: chapter.id,
+                canonicalGroupKey: canonicalKey,
+                translationGroupId: chapter.translationGroupId,
+                chapterNumberText: chapter.numberText,
+                chapterNumberValue: chapter.number,
+                chapterTitle: chapter.title,
+                lastPageIndex: lastPageIndex,
+                totalPages: totalPages,
+                isCompleted: isCompleted
+            )
+            modelContext.insert(created)
+        }
+    }
+
+    private func openChapterInReader(_ chapter: Chapter, group: ChapterGroup) {
         let ascending = viewModel?.orderedReadableChaptersAscending ?? [chapter]
-        let savedPage = progressByChapterId[chapter.id]
-        let startPage = (savedPage?.isCompleted == true) ? 0 : (savedPage?.lastPageIndex ?? 0)
+        let resolvedProg = resolvedProgress(for: group)
+        let startPage = resolvedProg.mappedStartPage(for: chapter)
 
         let record = ensureSavedRecord()
         if record.readingStatus == nil {
             record.readingStatus = .reading
         }
+        // Ensure canonicalGroupKey is stamped so future team switches always resolve cleanly
+        upsertProgressRecord(
+            chapter: chapter,
+            canonicalKey: group.canonicalKey,
+            lastPageIndex: startPage,
+            totalPages: chapter.pageCount ?? resolvedProg.totalPages,
+            isCompleted: resolvedProg.isCompleted
+        )
         try? modelContext.save()
 
         container.presentReader(
@@ -1092,5 +1578,182 @@ struct MangaDetailView: View {
                 startPageIndex: max(0, startPage)
             )
         )
+    }
+}
+
+// MARK: - Deduplicated Chapter Row Component
+
+private struct ChapterGroupRow: View {
+    let group: ChapterGroup
+    let progress: ResolvedChapterProgress
+    let isDefaultTeamSelected: Bool
+    let onOpenPrimary: () -> Void
+    let onSelectTranslationTap: () -> Void
+    let onToggleRead: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .top, spacing: 12) {
+                Button(action: onOpenPrimary) {
+                    HStack(alignment: .top, spacing: 12) {
+                        statusIndicatorView
+                            .padding(.top, 2)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(group.primaryHeaderLabel)
+                                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(progress.isCompleted ? .secondary : .primary)
+                                    .lineLimit(1)
+
+                                if let kindBadge = group.chapterKind.badgeLabel {
+                                    Text(kindBadge)
+                                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                        .foregroundStyle(.orange)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.orange.opacity(0.14), in: Capsule(style: .continuous))
+                                }
+
+                                Text(group.selectedChapter.languageDisplayBadge)
+                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(Color.accentColor)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.accentColor.opacity(0.12), in: Capsule(style: .continuous))
+                            }
+
+                            if let chapterTitle = group.title, !chapterTitle.isEmpty {
+                                Text(chapterTitle)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(progress.isCompleted ? .tertiary : .secondary)
+                                    .lineLimit(1)
+                            }
+
+                            HStack(spacing: 6) {
+                                if let pub = group.latestPublishedAt {
+                                    Text(DateFormatters.relativeString(from: pub))
+                                }
+                                if let pages = group.selectedChapter.pageCount, pages > 0 {
+                                    Text("• \(pages) стр.")
+                                }
+                                Text("• \(progressText)")
+                                    .foregroundStyle(progress.hasPartialProgress ? Color.accentColor : .secondary)
+                            }
+                            .font(.mfMicro)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 4)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Button(action: onToggleRead) {
+                    Image(systemName: progress.isCompleted ? "eye.slash" : "checkmark")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(progress.isCompleted ? .secondary : Color.accentColor)
+                        .frame(width: 30, height: 30)
+                        .ios27Chip(isSelected: false)
+                }
+                .buttonStyle(.liquidGlassPress)
+                .accessibilityLabel(progress.isCompleted ? "Отметить непрочитанной" : "Отметить прочитанной")
+            }
+
+            if progress.hasPartialProgress {
+                ProgressView(value: progress.progressFraction)
+                    .tint(Color.accentColor)
+            }
+
+            // Bottom translation team selector strip
+            HStack(spacing: 8) {
+                Button(action: onSelectTranslationTap) {
+                    HStack(spacing: 5) {
+                        Image(systemName: isDefaultTeamSelected ? "star.fill" : "person.2.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(isDefaultTeamSelected ? .green : Color.accentColor)
+
+                        Text(group.selectedChapter.translationTeamDisplay)
+                            .font(.mfMicro)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                        if group.hasMultipleTranslations {
+                            Text("• +\(group.translations.count - 1) пер.")
+                                .font(.mfMicro)
+                                .foregroundStyle(Color.accentColor)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        group.hasMultipleTranslations
+                            ? Color.accentColor.opacity(0.11)
+                            : Color.secondary.opacity(0.09),
+                        in: Capsule(style: .continuous)
+                    )
+                    .overlay {
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                group.hasMultipleTranslations ? Color.accentColor.opacity(0.24) : Color.clear,
+                                lineWidth: 0.5
+                            )
+                    }
+                }
+                .buttonStyle(.liquidGlassPress)
+
+                Spacer()
+
+                if !group.selectedChapter.isDirectlyReadableInApp {
+                    Label("Внешняя ссылка", systemImage: "arrow.up.right")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .ios27Glass(cornerRadius: DesignTokens.Radius.md, prominence: .subtle)
+    }
+
+    @ViewBuilder
+    private var statusIndicatorView: some View {
+        if progress.isCompleted {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 20))
+                .foregroundStyle(.green)
+        } else if progress.hasPartialProgress {
+            ZStack {
+                Circle()
+                    .stroke(Color.accentColor.opacity(0.22), lineWidth: 2.5)
+                    .frame(width: 20, height: 20)
+                Circle()
+                    .trim(from: 0, to: progress.progressFraction)
+                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: 20, height: 20)
+            }
+        } else {
+            Image(systemName: group.selectedChapter.isDirectlyReadableInApp ? "book.circle.fill" : "arrow.up.right.circle.fill")
+                .font(.system(size: 20))
+                .foregroundStyle(Color.accentColor)
+        }
+    }
+
+    private var progressText: String {
+        if progress.isCompleted {
+            return "Прочитано"
+        }
+        if progress.hasPartialProgress {
+            if progress.totalPages > 0 {
+                return "Стр. \(progress.lastPageIndex + 1) из \(progress.totalPages)"
+            }
+            return "Стр. \(progress.lastPageIndex + 1)"
+        }
+        return "Не прочитано"
     }
 }

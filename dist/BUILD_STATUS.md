@@ -1,20 +1,9 @@
-# MangaFlow IPA Build Status
+# MangaFlow — Статус сборки iOS IPA
 
-- **Target IPA Output Path**: `dist/MangaFlow.ipa` (signed) or `dist/MangaFlow-unsigned.ipa` (unsigned `arm64` hardware bundle for Sideloadly / AltStore).
-- **Current Host Environment**: Windows 11 (`Win32NT 10.0.26200.0`) — Apple's `xcodebuild`, `iPhoneOS.sdk`, and Darwin `arm64` linker (`ld64`) are macOS-exclusive, and no `.p12` signing certificate or `.mobileprovision` profile is present on this machine.
-- **No Fake IPA Policy**: Per project requirements, no fake, empty, or simulator `.ipa` was generated.
-
-## Generate `dist/MangaFlow.ipa` Immediately
-
-### Option A — Cloud Build from Windows (GitHub Actions macOS-15 Runner, Free)
-1. Push this directory to a GitHub repository.
-2. Open **Actions → Build iOS IPA (arm64 Release) → Run workflow** (uses [.github/workflows/build-ios-ipa.yml](../.github/workflows/build-ios-ipa.yml)).
-3. Download the `MangaFlow-iOS-IPA` artifact containing the compiled `arm64` Release `.ipa`.
-
-### Option B — Local macOS Build with Xcode 16+
-Run [scripts/build_ipa.sh](../scripts/build_ipa.sh):
-```bash
-chmod +x ./scripts/build_ipa.sh
-./scripts/build_ipa.sh YOUR_APPLE_TEAM_ID adhoc
-```
-This archives `Release` for `generic/platform=iOS` (`arm64`) and exports `dist/MangaFlow.ipa`.
+- **Готовый файл IPA**: `dist/MangaFlow.ipa` (1.30 МБ)
+- **Сборка CI**: https://github.com/yvav6243-cmd/-/actions/runs/45866139221 (`conclusion: success`)
+- **Бинарный файл**: `Payload/MangaFlow.app/MangaFlow` (2.45 МБ, 64-bit Mach-O `0xfeedfacf`, `CPU_TYPE_ARM64` `0x0100000c`, `MH_EXECUTE`)
+- **Платформа и SDK**: `iphoneos` (`iphoneos18.5`), `MinimumOSVersion: 17.0`, `UIDeviceFamily: [1]` (iPhone), `Configuration: Release`
+- **Bundle ID**: `com.mangaflow.reader`, версия `1.1.0 (1)`, регион по умолчанию `ru`
+- **Иконка и Launch Screen**: скомпилированы в `Assets.car` + `AppIcon60x60@2x.png` + `UILaunchScreen` (`LaunchBackgroundColor`, `LaunchIcon`)
+- **Статус подписи**: **Не подписан** (`_CodeSignature` отсутствует, так как не передавались сертификат Apple `.p12` и `.mobileprovision`). Перед установкой на iPhone подписывается вашим Apple ID в Sideloadly / AltStore / SideStore.

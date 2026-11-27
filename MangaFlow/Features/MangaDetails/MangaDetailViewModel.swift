@@ -1,31 +1,28 @@
 import Foundation
 import Observation
 
-enum TranslationGroupSelection: Hashable {
-    case deduplicatedPrimary
-    case allReleases
-    case specificGroup(String)
-
-    var displayLabel: String {
-        switch self {
-        case .deduplicatedPrimary: return "По порядку (основной)"
-        case .allReleases: return "Все варианты перевода"
-        case .specificGroup(let name): return name
-        }
-    }
-}
-
 @MainActor
 @Observable
 final class MangaDetailViewModel {
     var manga: Manga
     var selectedLanguage: ContentLanguage
-    var groupSelection: TranslationGroupSelection = .deduplicatedPrimary
+    var preferredTeamKey: String? = nil
+    var preferredTeamName: String? = nil
+    var perChapterOverrides: [String: String] = [:]
+    var chapterSortOrder: ChapterSortOrder = .newestFirst
+    var chapterSearchQuery: String = ""
+
     var isLoadingMetadata = false
     var isLoadingChapters = false
+    var isRefreshingChapters = false
+    var loadedReleaseCount: Int = 0
+    var expectedReleaseCount: Int = 0
+    var lastRefreshNotice: String? = nil
+
     var chapterAvailability: ChapterFeedAvailability? = nil
+    var chapterSummary: ChapterFeedSummary? = nil
+    var chapterMetadata: ChapterFeedMetadata? = nil
     var chapterErrorMessage: String? = nil
-    var sortChaptersDescending = true
 
     private let mangaService: CompositeMangaService
     private let readingService: ReadingCoordinatorService
@@ -34,16 +31,22 @@ final class MangaDetailViewModel {
     init(
         manga: Manga,
         initialLanguage: ContentLanguage = .russian,
+        savedPreferenceKey: String? = nil,
+        savedPreferenceName: String? = nil,
+        savedChapterOverrides: [String: String] = [:],
         mangaService: CompositeMangaService,
         readingService: ReadingCoordinatorService
     ) {
         self.manga = manga
         self.selectedLanguage = initialLanguage
+        self.preferredTeamKey = savedPreferenceKey
+        self.preferredTeamName = savedPreferenceName
+        self.perChapterOverrides = savedChapterOverrides
         self.mangaService = mangaService
         self.readingService = readingService
     }
 
-    private var allRawChaptersAscending: [Chapter] {
+    private var allRawChapters: [Chapter] {
         switch chapterAvailability {
         case .available(let chapters, _), .externalOnly(let chapters, _):
             return chapters
@@ -52,65 +55,86 @@ final class MangaDetailViewModel {
         }
     }
 
-    var availableTranslationGroups: [String] {
-        allRawChaptersAscending.compactMap(\.scanlationGroup).uniqued()
+    /// Deduplicated, cleanly grouped chapters in ascending order (1 -> 2 -> 3 ...).
+    /// Each entry represents ONE unique chapter with all available translation teams nested inside `translations`.
+    var deduplicatedGroupsAscending: [ChapterGroup] {
+        ChapterDeduplicationEngine.buildChapterGroups(
+            from: allRawChapters,
+            preferredLanguage: selectedLanguage,
+            preferredGroupKey: preferredTeamKey,
+            perChapterSelection: perChapterOverrides
+        )
     }
 
-    var orderedFilteredChaptersAscending: [Chapter] {
-        let raw = allRawChaptersAscending
-        guard !raw.isEmpty else { return [] }
+    /// All distinct translation teams across all chapters of this manga, sorted by coverage.
+    var availableTranslationTeams: [TranslationTeamOption] {
+        ChapterDeduplicationEngine.extractTranslationTeams(from: allRawChapters)
+    }
 
-        switch groupSelection {
-        case .allReleases:
-            return raw
-        case .specificGroup(let groupName):
-            return raw.filter { $0.scanlationGroup == groupName }
-        case .deduplicatedPrimary:
-            var seenKeys: [String: Chapter] = [:]
-            var keyOrder: [String] = []
-            for ch in raw {
-                let key = ch.numberText.isEmpty ? ch.id : "num-\(ch.numberText)"
-                if let existing = seenKeys[key] {
-                    if !existing.isDirectlyReadableInApp && ch.isDirectlyReadableInApp {
-                        seenKeys[key] = ch
-                    } else if existing.isDirectlyReadableInApp == ch.isDirectlyReadableInApp,
-                              (ch.pageCount ?? 0) > (existing.pageCount ?? 0) {
-                        seenKeys[key] = ch
-                    }
-                } else {
-                    seenKeys[key] = ch
-                    keyOrder.append(key)
-                }
+    /// Sequential deduplicated readable chapters (one per canonical chapter) for smooth Next/Prev navigation in the Reader.
+    var orderedReadableChaptersAscending: [Chapter] {
+        deduplicatedGroupsAscending.compactMap { group in
+            if group.selectedChapter.isDirectlyReadableInApp {
+                return group.selectedChapter
             }
-            return keyOrder.compactMap { seenKeys[$0] }
+            return group.translations.first(where: \.isDirectlyReadableInApp)
         }
     }
 
-    var displayedChapters: [Chapter] {
-        let asc = orderedFilteredChaptersAscending
-        return sortChaptersDescending ? Array(asc.reversed()) : asc
+    func displayedGroups(
+        progressLookup: (ChapterGroup) -> ResolvedChapterProgress
+    ) -> [ChapterGroup] {
+        ChapterDeduplicationEngine.filterAndSort(
+            groups: deduplicatedGroupsAscending,
+            searchQuery: chapterSearchQuery,
+            sortOrder: chapterSortOrder,
+            progressLookup: progressLookup
+        )
     }
 
-    var orderedReadableChaptersAscending: [Chapter] {
-        orderedFilteredChaptersAscending.filter(\.isDirectlyReadableInApp)
+    func nextUnreadGroup(
+        progressLookup: (ChapterGroup) -> ResolvedChapterProgress
+    ) -> ChapterGroup? {
+        ChapterDeduplicationEngine.nextUnreadGroup(
+            in: deduplicatedGroupsAscending,
+            progressLookup: progressLookup
+        )
+    }
+
+    func selectTranslation(_ chapter: Chapter, for group: ChapterGroup) {
+        perChapterOverrides[group.canonicalKey] = chapter.id
+    }
+
+    func setDefaultTeam(_ team: TranslationTeamOption?) {
+        preferredTeamKey = team?.groupKey
+        preferredTeamName = team?.displayName
+        perChapterOverrides.removeAll()
+    }
+
+    func setDefaultTeam(from chapter: Chapter) {
+        preferredTeamKey = chapter.normalizedTranslationGroupKey
+        preferredTeamName = chapter.translationTeamDisplay
+        perChapterOverrides.removeAll()
     }
 
     func loadAllIfNeeded() async -> String? {
         guard !hasLoadedOnce else { return manga.mangaDexId }
         hasLoadedOnce = true
-        return await reload()
+        return await reload(forceRefresh: false)
     }
 
     func changeLanguage(_ newLanguage: ContentLanguage) async {
         guard selectedLanguage != newLanguage else { return }
         selectedLanguage = newLanguage
-        groupSelection = .deduplicatedPrimary
-        _ = await reloadChaptersOnly()
+        perChapterOverrides.removeAll()
+        lastRefreshNotice = nil
+        _ = await reloadChaptersOnly(forceRefresh: false)
     }
 
-    func reload() async -> String? {
+    func reload(forceRefresh: Bool = false) async -> String? {
         isLoadingMetadata = true
-        isLoadingChapters = true
+        isLoadingChapters = chapterAvailability == nil
+        isRefreshingChapters = forceRefresh
         chapterErrorMessage = nil
 
         if let detailed = try? await mangaService.fetchMangaDetails(manga) {
@@ -118,26 +142,71 @@ final class MangaDetailViewModel {
         }
         isLoadingMetadata = false
 
-        return await reloadChaptersOnly()
+        return await reloadChaptersOnly(forceRefresh: forceRefresh)
     }
 
-    func reloadChaptersOnly() async -> String? {
-        isLoadingChapters = true
+    /// Explicit user-initiated refresh that bypasses HTTP cache to check for newly released chapters.
+    func refreshChapters() async -> String? {
+        let previousCount = deduplicatedGroupsAscending.count
+        isRefreshingChapters = true
+        lastRefreshNotice = nil
+
+        let resolved = await reloadChaptersOnly(forceRefresh: true)
+
+        if chapterErrorMessage == nil {
+            let newCount = deduplicatedGroupsAscending.count
+            let diff = newCount - previousCount
+            if diff > 0 {
+                lastRefreshNotice = "Найдено новых глав: +\(diff)"
+            } else if newCount > 0 {
+                lastRefreshNotice = "Каталог проверен — новых глав пока нет"
+            } else {
+                lastRefreshNotice = "Проверка завершена"
+            }
+        }
+        isRefreshingChapters = false
+        return resolved
+    }
+
+    func reloadChaptersOnly(forceRefresh: Bool = false) async -> String? {
+        let isInitialLoad = (chapterAvailability == nil)
+        if isInitialLoad {
+            isLoadingChapters = true
+        } else {
+            isRefreshingChapters = true
+        }
         chapterErrorMessage = nil
+        loadedReleaseCount = 0
+        expectedReleaseCount = 0
         var resolvedDexId: String? = manga.mangaDexId
 
         do {
             let result = try await readingService.loadChapterFeed(
                 for: manga,
-                preferredLanguage: selectedLanguage
+                preferredLanguage: selectedLanguage,
+                forceRefresh: forceRefresh,
+                onProgress: { [weak self] loaded, total in
+                    Task { @MainActor [weak self] in
+                        self?.loadedReleaseCount = loaded
+                        self?.expectedReleaseCount = total
+                    }
+                }
             )
             self.chapterAvailability = result.availability
+            self.chapterMetadata = result.metadata
+            self.chapterSummary = readingService.buildFeedSummary(
+                for: manga,
+                language: selectedLanguage,
+                availability: result.availability,
+                metadata: result.metadata
+            )
             resolvedDexId = result.resolvedMangaDexId ?? manga.mangaDexId
         } catch {
             self.chapterErrorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
 
         isLoadingChapters = false
+        isRefreshingChapters = false
         return resolvedDexId
     }
 }

@@ -23,15 +23,18 @@ struct SectionHeader: View {
 
             if let actionTitle, let action {
                 Button(action: action) {
-                    HStack(spacing: 3) {
+                    HStack(spacing: 4) {
                         Text(actionTitle)
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 10.5, weight: .bold))
                     }
-                    .font(.mfSubtitle)
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.accentColor.opacity(0.10), in: Capsule(style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.liquidGlassPress)
             }
         }
     }
@@ -45,9 +48,102 @@ struct StatusBadge: View {
         Text(text)
             .font(.mfMicro)
             .foregroundStyle(tint)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background(tint.opacity(0.12), in: Capsule(style: .continuous))
+            .padding(.horizontal, 8.5)
+            .padding(.vertical, 4)
+            .background(tint.opacity(0.13), in: Capsule(style: .continuous))
+            .overlay {
+                Capsule(style: .continuous)
+                    .strokeBorder(tint.opacity(0.22), lineWidth: 0.5)
+            }
+    }
+}
+
+struct TranslationStatusPill: View {
+    let status: RussianTranslationStatus
+    var compact: Bool = false
+
+    private var tint: Color {
+        switch status {
+        case .fullTranslation: return .green
+        case .partialTranslation: return .accentColor
+        case .externalOfficialOnly: return .blue
+        case .licensedNoOpenFeed: return .orange
+        case .unavailable: return .red
+        case .unchecked: return .secondary
+        }
+    }
+
+    private var iconName: String {
+        switch status {
+        case .fullTranslation: return "checkmark.seal.fill"
+        case .partialTranslation: return "book.pages.fill"
+        case .externalOfficialOnly: return "arrow.up.right.circle.fill"
+        case .licensedNoOpenFeed: return "building.columns.fill"
+        case .unavailable: return "exclamationmark.circle.fill"
+        case .unchecked: return "globe"
+        }
+    }
+
+    var body: some View {
+        if compact {
+            if let text = status.compactBadgeText {
+                Text(text)
+                    .font(.mfMicro)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 3.5)
+                    .background(tint.opacity(0.90), in: Capsule(style: .continuous))
+                    .overlay {
+                        Capsule(style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.26), lineWidth: 0.5)
+                    }
+            }
+        } else {
+            HStack(spacing: 4.5) {
+                Image(systemName: iconName)
+                    .font(.system(size: 10, weight: .bold))
+                Text(status.badgeText)
+                    .font(.mfMicro)
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4.5)
+            .background(tint.opacity(0.13), in: Capsule(style: .continuous))
+            .overlay {
+                Capsule(style: .continuous)
+                    .strokeBorder(tint.opacity(0.24), lineWidth: 0.5)
+            }
+        }
+    }
+}
+
+struct ProviderAttributionBar: View {
+    let providers: [MetadataSourceKind]
+    var resultCount: Int? = nil
+
+    var body: some View {
+        if !providers.isEmpty {
+            HStack(spacing: 6) {
+                Image(systemName: "square.stack.3d.up.fill")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+
+                Text(providers.map(\.shortBadgeName).joined(separator: " • "))
+                    .font(.mfMicro)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                if let resultCount {
+                    Spacer(minLength: 4)
+                    Text("Найдено: \(resultCount)")
+                        .font(.mfMicro)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .ios27Glass(cornerRadius: DesignTokens.Radius.pill, prominence: .subtle)
+        }
     }
 }
 
@@ -64,8 +160,11 @@ struct EmptyStateView: View {
                 Circle()
                     .fill(Color.accentColor.opacity(0.12))
                     .frame(width: 68, height: 68)
+                Circle()
+                    .strokeBorder(Color.accentColor.opacity(0.24), lineWidth: 0.8)
+                    .frame(width: 68, height: 68)
                 Image(systemName: icon)
-                    .font(.system(size: 28, weight: .semibold))
+                    .font(.system(size: 27, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
             }
 
@@ -86,9 +185,9 @@ struct EmptyStateView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 10)
-                        .background(Color.accentColor.gradient, in: Capsule(style: .continuous))
+                        .ios27Chip(isSelected: true)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.liquidGlassPress)
                 .padding(.top, 4)
             }
         }
@@ -122,13 +221,13 @@ struct ErrorStateView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 9)
-                    .background(Color.accentColor.gradient, in: Capsule(style: .continuous))
+                    .ios27Chip(isSelected: true)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.liquidGlassPress)
             .padding(.top, 4)
         }
         .padding(24)
-        .liquidGlassCard(cornerRadius: DesignTokens.Radius.md, elevation: .subtle)
+        .ios27Glass(cornerRadius: DesignTokens.Radius.lg, prominence: .subtle)
     }
 }
 
@@ -252,15 +351,15 @@ struct PosterSkeletonRow: View {
             HStack(spacing: 14) {
                 ForEach(0..<4, id: \.self) { _ in
                     VStack(alignment: .leading, spacing: 8) {
-                        RoundedRectangle(cornerRadius: DesignTokens.Radius.sm, style: .continuous)
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous)
                             .fill(Color.secondary.opacity(0.14))
-                            .frame(width: 132, height: 188)
+                            .frame(width: 136, height: 194)
                         RoundedRectangle(cornerRadius: 4)
                             .fill(Color.secondary.opacity(0.14))
-                            .frame(width: 110, height: 14)
+                            .frame(width: 112, height: 14)
                         RoundedRectangle(cornerRadius: 4)
                             .fill(Color.secondary.opacity(0.10))
-                            .frame(width: 72, height: 11)
+                            .frame(width: 74, height: 11)
                     }
                 }
             }

@@ -61,7 +61,7 @@ struct ActivityHeatmapView: View {
             }
         }
         .padding(16)
-        .liquidGlassCard(cornerRadius: DesignTokens.Radius.md, elevation: .subtle)
+        .ios27Glass(cornerRadius: DesignTokens.Radius.lg, prominence: .subtle)
     }
 
     private func color(for level: Int) -> Color {

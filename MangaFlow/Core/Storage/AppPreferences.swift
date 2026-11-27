@@ -76,6 +76,22 @@ final class AppPreferences {
         didSet { defaults.set(verticalPageSpacing, forKey: Keys.verticalPageSpacing) }
     }
 
+    var recentSearchQueries: [String] {
+        didSet { defaults.set(recentSearchQueries, forKey: Keys.recentSearchQueries) }
+    }
+
+    func recordSearchQuery(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return }
+        var updated = recentSearchQueries.filter { $0.caseInsensitiveCompare(trimmed) != .orderedSame }
+        updated.insert(trimmed, at: 0)
+        recentSearchQueries = Array(updated.prefix(8))
+    }
+
+    func clearSearchHistory() {
+        recentSearchQueries = []
+    }
+
     var contentLanguage: ContentLanguage {
         get { ContentLanguage.from(code: preferredChapterLanguage) }
         set { preferredChapterLanguage = newValue.rawValue }
@@ -99,6 +115,7 @@ final class AppPreferences {
         static let preferredMetadataSource = "mf.content.metadataSource.ruDefault"
         static let weeklyChapterGoal = "mf.stats.weeklyChapterGoal"
         static let verticalPageSpacing = "mf.reader.verticalSpacing"
+        static let recentSearchQueries = "mf.discover.recentSearches"
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -122,6 +139,7 @@ final class AppPreferences {
         let goal = defaults.integer(forKey: Keys.weeklyChapterGoal)
         self.weeklyChapterGoal = goal > 0 ? goal : 15
         self.verticalPageSpacing = defaults.object(forKey: Keys.verticalPageSpacing) as? Double ?? 0
+        self.recentSearchQueries = defaults.stringArray(forKey: Keys.recentSearchQueries) ?? []
     }
 
     func resetToDefaults() {

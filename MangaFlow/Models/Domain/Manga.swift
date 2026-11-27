@@ -1,9 +1,177 @@
 import Foundation
 
+enum RussianTranslationStatus: Codable, Hashable {
+    case fullTranslation(availableChapters: Int)
+    case partialTranslation(availableChapters: Int, totalChapters: Int?)
+    case externalOfficialOnly(availableChapters: Int)
+    case licensedNoOpenFeed(licensors: [String])
+    case unavailable(otherLanguages: [String])
+    case unchecked
+
+    var badgeText: String {
+        switch self {
+        case .fullTranslation(let count):
+            return count > 0 ? "Полный RU • \(count) гл." : "Полный RU"
+        case .partialTranslation(let count, let total):
+            if let total, total > 0, count > 0 {
+                return "RU \(count)/\(total) гл."
+            }
+            return count > 0 ? "RU • \(count) гл." : "Есть главы RU"
+        case .externalOfficialOnly:
+            return "Офиц. ссылка RU"
+        case .licensedNoOpenFeed:
+            return "Лицензия РФ"
+        case .unavailable:
+            return "Нет перевода RU"
+        case .unchecked:
+            return "Каталог"
+        }
+    }
+
+    var compactBadgeText: String? {
+        switch self {
+        case .fullTranslation:
+            return "RU ✓"
+        case .partialTranslation(let count, _):
+            return count > 0 ? "RU \(count)" : "RU"
+        case .externalOfficialOnly:
+            return "RU ↗"
+        case .licensedNoOpenFeed:
+            return "Лицензия"
+        case .unavailable:
+            return "Нет RU"
+        case .unchecked:
+            return nil
+        }
+    }
+
+    var detailedTitle: String {
+        switch self {
+        case .fullTranslation:
+            return "Полный перевод на русский"
+        case .partialTranslation:
+            return "Доступны главы на русском"
+        case .externalOfficialOnly:
+            return "Официальный внешний источник (RU)"
+        case .licensedNoOpenFeed:
+            return "Официально лицензировано в РФ"
+        case .unavailable:
+            return "Перевод на русский отсутствует"
+        case .unchecked:
+            return "Статус перевода проверяется"
+        }
+    }
+
+    var isReadableInApp: Bool {
+        switch self {
+        case .fullTranslation, .partialTranslation:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+struct ChapterFeedMetadata: Equatable {
+    let providerName: String
+    let providerReportedReleaseCount: Int
+    let fetchedReleaseCount: Int
+    let pagesFetched: Int
+    let failedPageCount: Int
+    let isTruncatedByProviderLimit: Bool
+    let unavailableRemovedCount: Int
+    let fetchedAt: Date
+
+    static let empty = ChapterFeedMetadata(
+        providerName: "MangaDex",
+        providerReportedReleaseCount: 0,
+        fetchedReleaseCount: 0,
+        pagesFetched: 0,
+        failedPageCount: 0,
+        isTruncatedByProviderLimit: false,
+        unavailableRemovedCount: 0,
+        fetchedAt: Date()
+    )
+}
+
+struct ChapterFeedLoadResult {
+    let availability: ChapterFeedAvailability
+    let resolvedMangaDexId: String?
+    let metadata: ChapterFeedMetadata
+}
+
+struct ChapterFeedSummary: Equatable {
+    let language: ContentLanguage
+    let totalUniqueChapters: Int
+    let readableUniqueChapters: Int
+    let externalOnlyUniqueChapters: Int
+    let providerReportedReleaseCount: Int
+    let providerReportedTotalChapters: Int?
+    let missingRegularChapterCount: Int
+    let decimalAndSpecialCount: Int
+    let latestChapterNumberText: String?
+    let latestChapterSource: ChapterContentSource?
+    let latestChapterTeam: String?
+    let latestChapterPublishedAt: Date?
+    let translationGroups: [String]
+    let contentSources: [ChapterContentSource]
+    let pagesFetched: Int
+    let failedPageCount: Int
+    let isTruncatedByProviderLimit: Bool
+    let isPartialCatalog: Bool
+    let lastRefreshedAt: Date
+    let translationStatus: RussianTranslationStatus
+
+    init(
+        language: ContentLanguage,
+        totalUniqueChapters: Int,
+        readableUniqueChapters: Int,
+        externalOnlyUniqueChapters: Int = 0,
+        providerReportedReleaseCount: Int = 0,
+        providerReportedTotalChapters: Int? = nil,
+        missingRegularChapterCount: Int = 0,
+        decimalAndSpecialCount: Int = 0,
+        latestChapterNumberText: String?,
+        latestChapterSource: ChapterContentSource? = nil,
+        latestChapterTeam: String? = nil,
+        latestChapterPublishedAt: Date? = nil,
+        translationGroups: [String],
+        contentSources: [ChapterContentSource] = [],
+        pagesFetched: Int = 0,
+        failedPageCount: Int = 0,
+        isTruncatedByProviderLimit: Bool = false,
+        isPartialCatalog: Bool = false,
+        lastRefreshedAt: Date = Date(),
+        translationStatus: RussianTranslationStatus
+    ) {
+        self.language = language
+        self.totalUniqueChapters = totalUniqueChapters
+        self.readableUniqueChapters = readableUniqueChapters
+        self.externalOnlyUniqueChapters = externalOnlyUniqueChapters
+        self.providerReportedReleaseCount = providerReportedReleaseCount
+        self.providerReportedTotalChapters = providerReportedTotalChapters
+        self.missingRegularChapterCount = missingRegularChapterCount
+        self.decimalAndSpecialCount = decimalAndSpecialCount
+        self.latestChapterNumberText = latestChapterNumberText
+        self.latestChapterSource = latestChapterSource
+        self.latestChapterTeam = latestChapterTeam
+        self.latestChapterPublishedAt = latestChapterPublishedAt
+        self.translationGroups = translationGroups
+        self.contentSources = contentSources
+        self.pagesFetched = pagesFetched
+        self.failedPageCount = failedPageCount
+        self.isTruncatedByProviderLimit = isTruncatedByProviderLimit
+        self.isPartialCatalog = isPartialCatalog
+        self.lastRefreshedAt = lastRefreshedAt
+        self.translationStatus = translationStatus
+    }
+}
+
 enum MetadataSourceKind: String, CaseIterable, Codable, Identifiable, Hashable {
     case shikimori = "shikimori"
     case mangaDex = "mangadex"
     case aniList = "anilist"
+    case jikan = "jikan"
     case local = "local"
 
     var id: String { rawValue }
@@ -13,12 +181,23 @@ enum MetadataSourceKind: String, CaseIterable, Codable, Identifiable, Hashable {
         case .shikimori: return "Shikimori + MangaDex (RU)"
         case .mangaDex: return "MangaDex (RU)"
         case .aniList: return "AniList + Shikimori (RU)"
+        case .jikan: return "MyAnimeList (Jikan) + RU"
         case .local: return "Локальная библиотека"
         }
     }
 
+    var shortBadgeName: String {
+        switch self {
+        case .shikimori: return "Shikimori"
+        case .mangaDex: return "MangaDex"
+        case .aniList: return "AniList"
+        case .jikan: return "MAL"
+        case .local: return "Локально"
+        }
+    }
+
     static var remoteProviders: [MetadataSourceKind] {
-        [.shikimori, .mangaDex, .aniList]
+        [.shikimori, .mangaDex, .aniList, .jikan]
     }
 }
 
@@ -46,6 +225,14 @@ enum MangaCategory: String, CaseIterable, Codable, Identifiable, Hashable {
     }
 
     var shikimoriKind: String {
+        switch self {
+        case .manga: return "manga"
+        case .manhwa: return "manhwa"
+        case .manhua: return "manhua"
+        }
+    }
+
+    var jikanType: String {
         switch self {
         case .manga: return "manga"
         case .manhwa: return "manhwa"
@@ -215,30 +402,36 @@ struct ExternalMangaLink: Codable, Hashable, Identifiable {
 struct Manga: Identifiable, Codable, Hashable {
     let id: String
     let source: MetadataSourceKind
+    let contributingSources: [MetadataSourceKind]
     let shikimoriId: Int?
+    let malId: Int?
     let anilistId: Int?
     let mangaDexId: String?
-    let title: String                 // Primary displayed title (Russian whenever available)
-    let russianTitle: String?         // Explicit verified Russian translation of the title
-    let originalTitle: String?        // English or Romaji title
+    let title: String                      // Primary displayed title: strict 1. Russian -> 2. English -> 3. Original
+    let displayTitleLanguage: DisplayTitleLanguage
+    let russianTitle: String?              // Verified Russian title
+    let englishTitle: String?              // Verified English title (never CJK/Hangul/Pinyin/Romaji)
+    let originalTitle: String?             // Original/Romaji title
     let romajiTitle: String?
     let nativeTitle: String?
-    let alternativeTitles: [String]
-    let synopsis: String              // Russian synopsis when available
-    let fallbackOriginalSynopsis: String? // Original/English synopsis kept separate, never passed off as Russian
+    let alternativeTitles: [String]        // All raw searchable aliases across scripts
+    let synopsis: String                   // Russian synopsis when available
+    let englishSynopsis: String?           // Verified English synopsis when available
+    let fallbackOriginalSynopsis: String?  // English or original fallback synopsis (kept separate from Russian)
     let hasRussianSynopsis: Bool
     let availableTranslatedLanguages: [String]
+    let verifiedRussianChapterCount: Int?
     let russianLicensors: [String]
     let coverURL: URL?
     let bannerURL: URL?
     let authors: [String]
     let artists: [String]
-    let genres: [String]              // Localized to Russian
-    let tags: [String]                // Localized to Russian
+    let genres: [String]                   // Localized to Russian
+    let tags: [String]                     // Localized to Russian
     let releaseYear: Int?
     let status: PublicationStatus
     let category: MangaCategory
-    let averageRating: Double?        // 0.0 ... 10.0
+    let averageRating: Double?             // 0.0 ... 10.0
     let popularityCount: Int?
     let totalChapters: Int?
     let totalVolumes: Int?
@@ -248,19 +441,24 @@ struct Manga: Identifiable, Codable, Hashable {
     init(
         id: String,
         source: MetadataSourceKind,
+        contributingSources: [MetadataSourceKind]? = nil,
         shikimoriId: Int? = nil,
+        malId: Int? = nil,
         anilistId: Int? = nil,
         mangaDexId: String? = nil,
         title: String,
         russianTitle: String? = nil,
+        englishTitle: String? = nil,
         originalTitle: String? = nil,
         romajiTitle: String? = nil,
         nativeTitle: String? = nil,
         alternativeTitles: [String] = [],
         synopsis: String = "",
+        englishSynopsis: String? = nil,
         fallbackOriginalSynopsis: String? = nil,
         hasRussianSynopsis: Bool? = nil,
         availableTranslatedLanguages: [String] = [],
+        verifiedRussianChapterCount: Int? = nil,
         russianLicensors: [String] = [],
         coverURL: URL? = nil,
         bannerURL: URL? = nil,
@@ -278,41 +476,73 @@ struct Manga: Identifiable, Codable, Hashable {
         externalLinks: [ExternalMangaLink] = [],
         updatedAt: Date? = nil
     ) {
-        let verifiedRuTitle: String? = {
-            if let russianTitle, !russianTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return russianTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            if RussianCatalogLocalization.containsCyrillic(title) {
-                return title.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            if let altRu = alternativeTitles.first(where: { RussianCatalogLocalization.containsCyrillic($0) }) {
-                return altRu.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            return nil
-        }()
+        let inferredRuCandidates: [String?] = [
+            russianTitle,
+            TitleLocalizationEngine.isVerifiedRussianText(title) ? title : nil
+        ]
+
+        let inferredEnCandidates: [String?] = [
+            englishTitle,
+            TitleLocalizationEngine.isVerifiedEnglishTitle(title, romajiReference: romajiTitle) ? title : nil,
+            TitleLocalizationEngine.isVerifiedEnglishTitle(originalTitle, romajiReference: romajiTitle) ? originalTitle : nil
+        ]
+
+        let resolved = TitleLocalizationEngine.resolveTitle(
+            russianCandidates: inferredRuCandidates,
+            englishCandidates: inferredEnCandidates,
+            romajiTitle: romajiTitle,
+            originalFallback: originalTitle ?? title,
+            nativeTitle: nativeTitle
+        )
 
         self.id = id
         self.source = source
+        self.contributingSources = (contributingSources ?? [source]).uniqued()
         self.shikimoriId = shikimoriId
+        self.malId = malId ?? shikimoriId
         self.anilistId = anilistId
         self.mangaDexId = mangaDexId
-        self.russianTitle = verifiedRuTitle
-        self.title = verifiedRuTitle ?? title
-        self.originalTitle = originalTitle ?? romajiTitle ?? (verifiedRuTitle != nil && verifiedRuTitle != title ? title : nil)
-        self.romajiTitle = romajiTitle
-        self.nativeTitle = nativeTitle
+        self.title = resolved.displayTitle
+        self.displayTitleLanguage = resolved.displayLanguage
+        self.russianTitle = resolved.russianTitle
+        self.englishTitle = resolved.englishTitle
+        self.originalTitle = resolved.originalTitle
+        self.romajiTitle = resolved.romajiTitle
+        self.nativeTitle = resolved.nativeTitle
         self.alternativeTitles = alternativeTitles
-        self.synopsis = synopsis
-        self.fallbackOriginalSynopsis = fallbackOriginalSynopsis
-        self.hasRussianSynopsis = hasRussianSynopsis ?? (!synopsis.isEmpty && RussianCatalogLocalization.containsCyrillic(synopsis))
+
+        let cleanRuSyn = synopsis.trimmingCharacters(in: .whitespacesAndNewlines)
+        let verifiedRuSyn = hasRussianSynopsis ?? (!cleanRuSyn.isEmpty && TitleLocalizationEngine.isVerifiedRussianText(cleanRuSyn))
+        self.synopsis = verifiedRuSyn ? cleanRuSyn : ""
+        self.hasRussianSynopsis = verifiedRuSyn
+
+        let resolvedEnSyn: String? = {
+            if let explicit = englishSynopsis?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !explicit.isEmpty,
+               !TitleLocalizationEngine.containsEastAsianOrNonLatinForeignScript(explicit),
+               !RussianCatalogLocalization.containsCyrillic(explicit) {
+                return explicit
+            }
+            if let fallback = fallbackOriginalSynopsis?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !fallback.isEmpty,
+               !TitleLocalizationEngine.containsEastAsianOrNonLatinForeignScript(fallback),
+               !RussianCatalogLocalization.containsCyrillic(fallback) {
+                return fallback
+            }
+            return nil
+        }()
+        self.englishSynopsis = resolvedEnSyn
+        self.fallbackOriginalSynopsis = fallbackOriginalSynopsis ?? resolvedEnSyn
+
         self.availableTranslatedLanguages = availableTranslatedLanguages
+        self.verifiedRussianChapterCount = verifiedRussianChapterCount
         self.russianLicensors = russianLicensors
         self.coverURL = coverURL
         self.bannerURL = bannerURL
         self.authors = authors
         self.artists = artists
-        self.genres = genres.map(RussianCatalogLocalization.localizeGenreOrTag)
-        self.tags = tags.map(RussianCatalogLocalization.localizeGenreOrTag)
+        self.genres = genres.map(RussianCatalogLocalization.localizeGenreOrTag).uniqued()
+        self.tags = tags.map(RussianCatalogLocalization.localizeGenreOrTag).uniqued()
         self.releaseYear = releaseYear
         self.status = status
         self.category = category
@@ -328,8 +558,69 @@ struct Manga: Identifiable, Codable, Hashable {
         russianTitle != nil
     }
 
+    var hasEnglishTitle: Bool {
+        englishTitle != nil
+    }
+
+    var hasEnglishSynopsis: Bool {
+        guard let englishSynopsis else { return false }
+        return !englishSynopsis.isEmpty
+    }
+
+    var isOriginalOnlyTitle: Bool {
+        displayTitleLanguage == .original
+    }
+
+    /// Clean secondary title shown underneath the primary title (never duplicating transliterations):
+    /// - If primary is Russian -> shows verified English title first, else Original title.
+    /// - If primary is English -> shows Original title if meaningfully distinct.
+    /// - If primary is Original -> shows Native script if distinct.
+    var secondaryDisplayTitle: String? {
+        let primaryKey = TitleLocalizationEngine.canonicalTransliterationKey(title)
+        let candidates: [String?]
+        switch displayTitleLanguage {
+        case .russian:
+            candidates = [englishTitle, romajiTitle, originalTitle]
+        case .english:
+            candidates = [romajiTitle, originalTitle, nativeTitle]
+        case .original:
+            candidates = [nativeTitle]
+        }
+        for candidate in candidates.compactMap({ $0?.trimmingCharacters(in: .whitespacesAndNewlines) }) where !candidate.isEmpty {
+            if candidate.caseInsensitiveCompare(title) == .orderedSame { continue }
+            let candKey = TitleLocalizationEngine.canonicalTransliterationKey(candidate)
+            if !TitleLocalizationEngine.containsCJKOrHangul(candidate) && !candKey.isEmpty && candKey == primaryKey {
+                continue
+            }
+            return candidate
+        }
+        return nil
+    }
+
     var hasVerifiedRussianChapters: Bool {
-        availableTranslatedLanguages.contains(where: { $0.lowercased() == "ru" }) || source == .local
+        availableTranslatedLanguages.contains(where: { $0.lowercased() == "ru" })
+            || (verifiedRussianChapterCount ?? 0) > 0
+            || source == .local
+    }
+
+    var russianTranslationStatus: RussianTranslationStatus {
+        if hasVerifiedRussianChapters {
+            let count = verifiedRussianChapterCount ?? 0
+            if status == .finished, let total = totalChapters, total > 0, count >= total {
+                return .fullTranslation(availableChapters: count)
+            }
+            return .partialTranslation(availableChapters: count, totalChapters: totalChapters)
+        }
+        if !russianLicensors.isEmpty && mangaDexId != nil && !availableTranslatedLanguages.isEmpty {
+            return .licensedNoOpenFeed(licensors: russianLicensors)
+        }
+        if !availableTranslatedLanguages.isEmpty {
+            return .unavailable(otherLanguages: availableTranslatedLanguages)
+        }
+        if !russianLicensors.isEmpty {
+            return .licensedNoOpenFeed(licensors: russianLicensors)
+        }
+        return .unchecked
     }
 
     var formattedRating: String? {
@@ -346,25 +637,27 @@ struct Manga: Identifiable, Codable, Hashable {
     }
 
     var subtitleTitles: [String] {
-        var list: [String] = []
-        let candidates = [originalTitle, romajiTitle, nativeTitle].compactMap { $0 } + alternativeTitles
-        for candidate in candidates {
-            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            if trimmed.caseInsensitiveCompare(title) != .orderedSame && !list.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-                list.append(trimmed)
-            }
-        }
-        return Array(list.prefix(6))
+        let ruAlts = ([russianTitle].compactMap { $0 } + alternativeTitles.filter { TitleLocalizationEngine.isVerifiedRussianText($0) })
+        let enAlts = ([englishTitle].compactMap { $0 } + alternativeTitles.filter { TitleLocalizationEngine.isVerifiedEnglishTitle($0, romajiReference: romajiTitle) })
+        let origAlts = [romajiTitle, originalTitle, nativeTitle].compactMap { $0 }
+
+        return TitleLocalizationEngine.deduplicateDisplayTitles(
+            primaryTitle: title,
+            russianTitles: ruAlts,
+            englishTitles: enAlts,
+            originalTitles: origAlts,
+            maxCount: 6
+        )
     }
 
     var allSearchableTitles: [String] {
         var all: [String] = [title]
         if let russianTitle { all.append(russianTitle) }
+        if let englishTitle { all.append(englishTitle) }
         if let originalTitle { all.append(originalTitle) }
         if let romajiTitle { all.append(romajiTitle) }
         if let nativeTitle { all.append(nativeTitle) }
         all.append(contentsOf: alternativeTitles)
-        return all
+        return all.uniqued()
     }
 }
