@@ -240,7 +240,11 @@ final class ChapterDeduplicationTests: XCTestCase {
             availableTranslatedLanguages: ["en", "es"]
         )
 
-        let result = try await coordinator.loadChapterFeed(for: manga, preferredLanguage: .russian)
+        let result = try await coordinator.loadChapterFeed(
+            for: manga,
+            preferredLanguage: .russian,
+            enabledProviders: [.mangaDex]
+        )
         if case .unavailableInLanguage(let requested, _, let otherLanguages, _) = result.availability {
             XCTAssertEqual(requested, .russian)
             XCTAssertTrue(otherLanguages.contains("en"))

@@ -1,59 +1,93 @@
 import Foundation
 
-/// Multi-provider catalog orchestrator combining MangaDex (real Russian chapters + ratings),
-/// Shikimori (official Russian titles, synopses, genres, authors & Russian licensors),
-/// AniList (high-res banners, tags & international links), and Jikan/MAL (catalog completeness & scores).
+/// Multi-provider catalog orchestrator combining 6 legitimate public APIs with independent fault isolation:
+/// - Shikimori (authoritative Russian titles, synopses, genres, authors & Russian licensors)
+/// - MangaDex (verified Russian/English chapters, external official links, Bayesian ratings)
+/// - AniList (global catalog, high-res banners & official platform links: WEBTOON, Tapas, MANGA Plus)
+/// - Jikan / MyAnimeList (catalog completeness, scores & MAL cross-IDs)
+/// - Kitsu (JSON:API v2 catalog, banners & paginated chapter counts)
+/// - MangaUpdates (series release tracking, publishers & verified official links: Tapas, Comikey, INKR, K MANGA)
 final class CompositeMangaService {
     private let shikimoriService: ShikimoriMetadataService
     private let mangaDexService: MangaDexMetadataService
     private let aniListService: AniListMetadataService
     private let jikanService: JikanMetadataService
+    private let kitsuService: KitsuMetadataService
+    private let mangaUpdatesService: MangaUpdatesService
 
     init(
         shikimoriService: ShikimoriMetadataService = ShikimoriMetadataService(),
         mangaDexService: MangaDexMetadataService = MangaDexMetadataService(),
         aniListService: AniListMetadataService = AniListMetadataService(),
-        jikanService: JikanMetadataService = JikanMetadataService()
+        jikanService: JikanMetadataService = JikanMetadataService(),
+        kitsuService: KitsuMetadataService = KitsuMetadataService(),
+        mangaUpdatesService: MangaUpdatesService = MangaUpdatesService()
     ) {
         self.shikimoriService = shikimoriService
         self.mangaDexService = mangaDexService
         self.aniListService = aniListService
         self.jikanService = jikanService
+        self.kitsuService = kitsuService
+        self.mangaUpdatesService = mangaUpdatesService
     }
 
     func fetchDiscoverySection(
         _ section: DiscoveryFeedSection,
         preferredSource: MetadataSourceKind,
         language: ContentLanguage = .russian,
+        enabledProviders: Set<MetadataSourceKind> = Set(MetadataSourceKind.remoteProviders),
         page: Int = 1,
         perPage: Int = 16
     ) async throws -> PaginatedMangaResponse {
-        // Fetch verified translated stream from MangaDex and batch-enrich with Shikimori Russian metadata
-        do {
-            let dexResponse = try await mangaDexService.fetchDiscoverySection(
-                section,
-                language: language,
-                page: page,
-                perPage: perPage
-            )
-            if !dexResponse.items.isEmpty {
-                let enriched = await enrichItemsWithShikimori(dexResponse.items)
-                return PaginatedMangaResponse(
-                    items: enriched,
-                    currentPage: dexResponse.currentPage,
-                    hasNextPage: dexResponse.hasNextPage,
-                    activeProviders: [.mangaDex, .shikimori]
+        // Primary: verified translated stream from MangaDex + Shikimori Russian metadata enrichment
+        if enabledProviders.contains(.mangaDex) {
+            do {
+                let dexResponse = try await mangaDexService.fetchDiscoverySection(
+                    section,
+                    language: language,
+                    page: page,
+                    perPage: perPage
                 )
+                if !dexResponse.items.isEmpty {
+                    let enriched = enabledProviders.contains(.shikimori)
+                        ? await enrichItemsWithShikimori(dexResponse.items)
+                        : dexResponse.items
+                    return PaginatedMangaResponse(
+                        items: enriched,
+                        currentPage: dexResponse.currentPage,
+                        hasNextPage: dexResponse.hasNextPage,
+                        activeProviders: enabledProviders.contains(.shikimori) ? [.mangaDex, .shikimori] : [.mangaDex]
+                    )
+                }
+            } catch let error as NetworkError where error.isOfflineError {
+                throw error
+            } catch {
+                // Fault-isolated fallback to remaining enabled providers
             }
-        } catch let error as NetworkError where error.isOfflineError {
-            throw error
-        } catch {
-            // Graceful fallback to Shikimori + Jikan
         }
 
-        if let shiki = try? await shikimoriService.fetchDiscoverySection(section, language: language, page: page, perPage: perPage),
+        if enabledProviders.contains(.shikimori),
+           let shiki = try? await shikimoriService.fetchDiscoverySection(section, language: language, page: page, perPage: perPage),
            !shiki.items.isEmpty {
             return shiki
+        }
+
+        if enabledProviders.contains(.aniList),
+           let ani = try? await aniListService.fetchDiscoverySection(section, language: language, page: page, perPage: perPage),
+           !ani.items.isEmpty {
+            return ani
+        }
+
+        if enabledProviders.contains(.kitsu),
+           let kitsu = try? await kitsuService.fetchDiscoverySection(section, language: language, page: page, perPage: perPage),
+           !kitsu.items.isEmpty {
+            return kitsu
+        }
+
+        if enabledProviders.contains(.mangaUpdates),
+           let mu = try? await mangaUpdatesService.fetchDiscoverySection(section, language: language, page: page, perPage: perPage),
+           !mu.items.isEmpty {
+            return mu
         }
 
         return try await jikanService.fetchDiscoverySection(section, language: language, page: page, perPage: perPage)
@@ -63,26 +97,51 @@ final class CompositeMangaService {
         preferredGenres: [String],
         preferredSource: MetadataSourceKind,
         language: ContentLanguage = .russian,
+        enabledProviders: Set<MetadataSourceKind> = Set(MetadataSourceKind.remoteProviders),
         page: Int = 1,
         perPage: Int = 12
     ) async throws -> [Manga] {
-        do {
-            let dexItems = try await mangaDexService.fetchRecommendations(
-                preferredGenres: preferredGenres,
-                language: language,
-                page: page,
-                perPage: perPage
-            )
-            if !dexItems.isEmpty {
-                return await enrichItemsWithShikimori(dexItems)
+        if enabledProviders.contains(.mangaDex) {
+            do {
+                let dexItems = try await mangaDexService.fetchRecommendations(
+                    preferredGenres: preferredGenres,
+                    language: language,
+                    page: page,
+                    perPage: perPage
+                )
+                if !dexItems.isEmpty {
+                    return enabledProviders.contains(.shikimori)
+                        ? await enrichItemsWithShikimori(dexItems)
+                        : dexItems
+                }
+            } catch let error as NetworkError where error.isOfflineError {
+                throw error
+            } catch {
+                // Independent fallback
             }
-        } catch let error as NetworkError where error.isOfflineError {
-            throw error
-        } catch {
-            // Fall through
         }
 
-        return try await shikimoriService.fetchRecommendations(
+        if enabledProviders.contains(.shikimori),
+           let shiki = try? await shikimoriService.fetchRecommendations(
+            preferredGenres: preferredGenres,
+            language: language,
+            page: page,
+            perPage: perPage
+           ), !shiki.isEmpty {
+            return shiki
+        }
+
+        if enabledProviders.contains(.kitsu),
+           let kitsu = try? await kitsuService.fetchRecommendations(
+            preferredGenres: preferredGenres,
+            language: language,
+            page: page,
+            perPage: perPage
+           ), !kitsu.isEmpty {
+            return kitsu
+        }
+
+        return try await aniListService.fetchRecommendations(
             preferredGenres: preferredGenres,
             language: language,
             page: page,
@@ -90,11 +149,12 @@ final class CompositeMangaService {
         )
     }
 
-    /// Searches across MangaDex, Shikimori, AniList, and Jikan (MAL) concurrently,
-    /// cross-expanding Russian aliases into canonical original titles and unifying records without duplicates.
+    /// Searches across all enabled legitimate providers concurrently (up to 6: MangaDex, Shikimori, AniList,
+    /// Jikan/MAL, Kitsu, MangaUpdates) with independent error isolation and cross-script alias expansion.
     func searchManga(
         filters: SearchFilters,
         preferredSource: MetadataSourceKind,
+        enabledProviders: Set<MetadataSourceKind> = Set(MetadataSourceKind.remoteProviders),
         page: Int = 1,
         perPage: Int = 24
     ) async throws -> PaginatedMangaResponse {
@@ -102,27 +162,31 @@ final class CompositeMangaService {
 
         // Browse mode without text query
         if trimmedQuery.isEmpty {
-            if filters.availabilityFilter == .withTranslatedChapters {
+            if filters.availabilityFilter == .withTranslatedChapters && enabledProviders.contains(.mangaDex) {
                 let dexResult = try await mangaDexService.searchManga(
                     filters: filters,
                     page: page,
                     perPage: perPage
                 )
-                let enriched = await enrichItemsWithShikimori(dexResult.items)
+                let enriched = enabledProviders.contains(.shikimori)
+                    ? await enrichItemsWithShikimori(dexResult.items)
+                    : dexResult.items
                 return PaginatedMangaResponse(
                     items: enriched,
                     currentPage: dexResult.currentPage,
                     hasNextPage: dexResult.hasNextPage,
-                    activeProviders: [.mangaDex, .shikimori]
+                    activeProviders: enabledProviders.contains(.shikimori) ? [.mangaDex, .shikimori] : [.mangaDex]
                 )
-            } else if filters.availabilityFilter == .russianLicensed {
+            } else if filters.availabilityFilter == .russianLicensed && enabledProviders.contains(.shikimori) {
                 let shikiResult = try await shikimoriService.searchManga(
                     filters: filters,
                     page: page,
                     perPage: 40
                 )
                 let licensedOnly = shikiResult.items.filter { !$0.russianLicensors.isEmpty }
-                let verified = await crossCheckRussianAvailability(Array(licensedOnly.prefix(16)))
+                let verified = enabledProviders.contains(.mangaDex)
+                    ? await crossCheckRussianAvailability(Array(licensedOnly.prefix(16)))
+                    : Array(licensedOnly.prefix(16))
                 return PaginatedMangaResponse(
                     items: verified,
                     currentPage: shikiResult.currentPage,
@@ -130,55 +194,61 @@ final class CompositeMangaService {
                     activeProviders: [.shikimori, .mangaDex]
                 )
             } else {
-                // Full multi-catalog browse: merge MangaDex + Shikimori
-                async let dexTask = try? await mangaDexService.searchManga(filters: filters, page: page, perPage: 16)
-                async let shikiTask = try? await shikimoriService.searchManga(filters: filters, page: page, perPage: 16)
-                let (dexRes, shikiRes) = await (dexTask, shikiTask)
+                // Multi-catalog browse across enabled sources with fault isolation
+                async let dexTask = enabledProviders.contains(.mangaDex)
+                    ? (try? await mangaDexService.searchManga(filters: filters, page: page, perPage: 16)) : nil
+                async let shikiTask = enabledProviders.contains(.shikimori)
+                    ? (try? await shikimoriService.searchManga(filters: filters, page: page, perPage: 16)) : nil
+                async let kitsuTask = enabledProviders.contains(.kitsu)
+                    ? (try? await kitsuService.searchManga(filters: filters, page: page, perPage: 12)) : nil
+                let (dexRes, shikiRes, kitsuRes) = await (dexTask, shikiTask, kitsuTask)
 
-                let dexEnriched = await enrichItemsWithShikimori(dexRes?.items ?? [])
+                let dexEnriched = enabledProviders.contains(.shikimori)
+                    ? await enrichItemsWithShikimori(dexRes?.items ?? [])
+                    : (dexRes?.items ?? [])
                 let merged = mergeMultiProviderResults(
                     primary: dexEnriched,
-                    secondaryBatches: [shikiRes?.items ?? []],
+                    secondaryBatches: [shikiRes?.items ?? [], kitsuRes?.items ?? []],
                     availabilityFilter: filters.availabilityFilter,
                     language: filters.language
                 )
                 var providers: [MetadataSourceKind] = []
                 if dexRes != nil { providers.append(.mangaDex) }
                 if shikiRes != nil { providers.append(.shikimori) }
+                if kitsuRes != nil { providers.append(.kitsu) }
                 return PaginatedMangaResponse(
                     items: merged,
                     currentPage: page,
-                    hasNextPage: (dexRes?.hasNextPage ?? false) || (shikiRes?.hasNextPage ?? false),
+                    hasNextPage: (dexRes?.hasNextPage ?? false) || (shikiRes?.hasNextPage ?? false) || (kitsuRes?.hasNextPage ?? false),
                     activeProviders: providers
                 )
             }
         }
 
-        // Active text search across all 4 metadata providers in parallel!
+        // Active text search across ALL enabled metadata providers concurrently!
         // Supports Russian, English, Japanese (Kana/Kanji), Korean (Hangul), Chinese (Hanzi), and transliterations.
         let isCyrillicQuery = RussianCatalogLocalization.containsCyrillic(trimmedQuery)
         let isNativeCJKOrHangulQuery = TitleLocalizationEngine.containsCJKOrHangul(trimmedQuery)
 
-        async let dexTask: PaginatedMangaResponse? = try? await mangaDexService.searchManga(
-            filters: filters,
-            page: page,
-            perPage: perPage
-        )
-        async let shikiTask: PaginatedMangaResponse? = try? await shikimoriService.searchManga(
-            filters: filters,
-            page: page,
-            perPage: perPage
-        )
-        async let aniListTask: PaginatedMangaResponse? = isCyrillicQuery
-            ? nil
-            : (try? await aniListService.searchManga(filters: filters, page: page, perPage: 16))
-        async let jikanTask: PaginatedMangaResponse? = isCyrillicQuery
-            ? nil
-            : (try? await jikanService.searchManga(filters: filters, page: page, perPage: 16))
+        async let dexTask: PaginatedMangaResponse? = enabledProviders.contains(.mangaDex)
+            ? (try? await mangaDexService.searchManga(filters: filters, page: page, perPage: perPage)) : nil
+        async let shikiTask: PaginatedMangaResponse? = enabledProviders.contains(.shikimori)
+            ? (try? await shikimoriService.searchManga(filters: filters, page: page, perPage: perPage)) : nil
+        async let aniListTask: PaginatedMangaResponse? = (!isCyrillicQuery && enabledProviders.contains(.aniList))
+            ? (try? await aniListService.searchManga(filters: filters, page: page, perPage: 16)) : nil
+        async let jikanTask: PaginatedMangaResponse? = (!isCyrillicQuery && enabledProviders.contains(.jikan))
+            ? (try? await jikanService.searchManga(filters: filters, page: page, perPage: 14)) : nil
+        async let kitsuTask: PaginatedMangaResponse? = (!isCyrillicQuery && enabledProviders.contains(.kitsu))
+            ? (try? await kitsuService.searchManga(filters: filters, page: page, perPage: 12)) : nil
+        async let muTask: PaginatedMangaResponse? = (!isCyrillicQuery && enabledProviders.contains(.mangaUpdates))
+            ? (try? await mangaUpdatesService.searchManga(filters: filters, page: page, perPage: 12)) : nil
 
-        let (dexResult, shikiResult, aniResult, jikanResult) = await (dexTask, shikiTask, aniListTask, jikanTask)
+        let (dexResult, shikiResult, aniResult, jikanResult, kitsuResult, muResult) = await (
+            dexTask, shikiTask, aniListTask, jikanTask, kitsuTask, muTask
+        )
 
-        if dexResult == nil && shikiResult == nil && aniResult == nil && jikanResult == nil {
+        if dexResult == nil && shikiResult == nil && aniResult == nil
+            && jikanResult == nil && kitsuResult == nil && muResult == nil {
             return try await mangaDexService.searchManga(filters: filters, page: page, perPage: perPage)
         }
 
@@ -186,11 +256,12 @@ final class CompositeMangaService {
         var shikiItems = shikiResult?.items ?? []
         var aniItems = aniResult?.items ?? []
         var jikanItems = jikanResult?.items ?? []
+        var kitsuItems = kitsuResult?.items ?? []
+        var muItems = muResult?.items ?? []
 
         // Cross-alias expansion:
-        // 1) Russian query -> expand Shikimori's canonical English/Romaji title to MangaDex, AniList & MAL
+        // 1) Russian query -> expand Shikimori's canonical English/Romaji title to MangaDex, AniList, MAL, Kitsu & MangaUpdates
         // 2) Japanese/Korean/Chinese query -> expand MangaDex/AniList's canonical English/Romaji title to Shikimori & MAL
-        //    so returned cards always resolve into strict 1. Russian -> 2. English -> 3. Original display titles!
         if isCyrillicQuery, !shikiItems.isEmpty {
             let canonicalTerms = shikiItems.prefix(2)
                 .compactMap { $0.englishTitle ?? $0.romajiTitle ?? $0.originalTitle }
@@ -202,17 +273,28 @@ final class CompositeMangaService {
                 draftFilters.query = topCanonical
                 let expandedFilters = draftFilters
 
-                async let extraDexTask = try? await mangaDexService.searchManga(filters: expandedFilters, page: 1, perPage: 12)
-                async let extraAniTask = try? await aniListService.searchManga(filters: expandedFilters, page: 1, perPage: 8)
-                async let extraJikanTask = try? await jikanService.searchManga(filters: expandedFilters, page: 1, perPage: 8)
+                async let extraDexTask = enabledProviders.contains(.mangaDex)
+                    ? (try? await mangaDexService.searchManga(filters: expandedFilters, page: 1, perPage: 12)) : nil
+                async let extraAniTask = enabledProviders.contains(.aniList)
+                    ? (try? await aniListService.searchManga(filters: expandedFilters, page: 1, perPage: 8)) : nil
+                async let extraJikanTask = enabledProviders.contains(.jikan)
+                    ? (try? await jikanService.searchManga(filters: expandedFilters, page: 1, perPage: 8)) : nil
+                async let extraKitsuTask = enabledProviders.contains(.kitsu)
+                    ? (try? await kitsuService.searchManga(filters: expandedFilters, page: 1, perPage: 6)) : nil
+                async let extraMuTask = enabledProviders.contains(.mangaUpdates)
+                    ? (try? await mangaUpdatesService.searchManga(filters: expandedFilters, page: 1, perPage: 6)) : nil
 
-                let (extraDex, extraAni, extraJikan) = await (extraDexTask, extraAniTask, extraJikanTask)
+                let (extraDex, extraAni, extraJikan, extraKitsu, extraMu) = await (
+                    extraDexTask, extraAniTask, extraJikanTask, extraKitsuTask, extraMuTask
+                )
                 if let extraDex { dexItems.append(contentsOf: extraDex.items) }
                 if let extraAni { aniItems.append(contentsOf: extraAni.items) }
                 if let extraJikan { jikanItems.append(contentsOf: extraJikan.items) }
+                if let extraKitsu { kitsuItems.append(contentsOf: extraKitsu.items) }
+                if let extraMu { muItems.append(contentsOf: extraMu.items) }
             }
         } else if isNativeCJKOrHangulQuery {
-            let seedItems = dexItems + aniItems
+            let seedItems = dexItems + aniItems + kitsuItems
             let canonicalTerms = seedItems.prefix(2)
                 .compactMap { $0.englishTitle ?? $0.romajiTitle }
                 .filter { !TitleLocalizationEngine.containsCJKOrHangul($0) }
@@ -223,28 +305,33 @@ final class CompositeMangaService {
                 draftFilters.query = topCanonical
                 let expandedFilters = draftFilters
 
-                async let extraShikiTask = try? await shikimoriService.searchManga(filters: expandedFilters, page: 1, perPage: 10)
-                async let extraJikanTask = try? await jikanService.searchManga(filters: expandedFilters, page: 1, perPage: 8)
+                async let extraShikiTask = enabledProviders.contains(.shikimori)
+                    ? (try? await shikimoriService.searchManga(filters: expandedFilters, page: 1, perPage: 10)) : nil
+                async let extraJikanTask = enabledProviders.contains(.jikan)
+                    ? (try? await jikanService.searchManga(filters: expandedFilters, page: 1, perPage: 8)) : nil
+                async let extraMuTask = enabledProviders.contains(.mangaUpdates)
+                    ? (try? await mangaUpdatesService.searchManga(filters: expandedFilters, page: 1, perPage: 6)) : nil
 
-                let (extraShiki, extraJikan) = await (extraShikiTask, extraJikanTask)
+                let (extraShiki, extraJikan, extraMu) = await (extraShikiTask, extraJikanTask, extraMuTask)
                 if let extraShiki { shikiItems.append(contentsOf: extraShiki.items) }
                 if let extraJikan { jikanItems.append(contentsOf: extraJikan.items) }
+                if let extraMu { muItems.append(contentsOf: extraMu.items) }
             }
         }
 
-        // Batch-enrich MangaDex items via their MAL/Shikimori IDs (fast single GraphQL call!)
-        let enrichedDex = await enrichItemsWithShikimori(dexItems)
+        let enrichedDex = enabledProviders.contains(.shikimori)
+            ? await enrichItemsWithShikimori(dexItems)
+            : dexItems
 
-        // Merge across all 4 providers with deduplication
+        // Unify across all 6 providers with deduplication (exact ID + normalized + transliteration keys)
         var merged = mergeMultiProviderResults(
             primary: enrichedDex,
-            secondaryBatches: [shikiItems, aniItems, jikanItems],
+            secondaryBatches: [shikiItems, aniItems, jikanItems, kitsuItems, muItems],
             availabilityFilter: filters.availabilityFilter,
             language: filters.language
         )
 
-        // For non-MangaDex items remaining in top results, cross-check MangaDex availability so badges are accurate
-        if filters.availabilityFilter != .withTranslatedChapters {
+        if filters.availabilityFilter != .withTranslatedChapters && enabledProviders.contains(.mangaDex) {
             merged = await crossCheckRussianAvailability(merged)
         }
 
@@ -253,10 +340,14 @@ final class CompositeMangaService {
         if !shikiItems.isEmpty { activeProviders.append(.shikimori) }
         if !aniItems.isEmpty { activeProviders.append(.aniList) }
         if !jikanItems.isEmpty { activeProviders.append(.jikan) }
+        if !kitsuItems.isEmpty { activeProviders.append(.kitsu) }
+        if !muItems.isEmpty { activeProviders.append(.mangaUpdates) }
 
         let hasMore = (dexResult?.hasNextPage ?? false)
             || (shikiResult?.hasNextPage ?? false)
             || (aniResult?.hasNextPage ?? false)
+            || (kitsuResult?.hasNextPage ?? false)
+            || (muResult?.hasNextPage ?? false)
 
         return PaginatedMangaResponse(
             items: merged,
@@ -266,41 +357,47 @@ final class CompositeMangaService {
         )
     }
 
-    /// Deep multi-provider detail merge: combines MangaDex stats/languages, Shikimori Russian prose/licensors,
-    /// AniList high-res banners/tags, and Jikan/MAL scores.
-    func fetchMangaDetails(_ manga: Manga) async throws -> Manga {
+    /// Deep multi-provider detail merge across all enabled providers:
+    /// combines MangaDex languages/stats, Shikimori Russian prose/licensors, AniList banners/official links,
+    /// Jikan/MAL scores, Kitsu banners/chapter counts, and MangaUpdates official platform links & publishers.
+    func fetchMangaDetails(
+        _ manga: Manga,
+        enabledProviders: Set<MetadataSourceKind> = Set(MetadataSourceKind.remoteProviders)
+    ) async throws -> Manga {
         if manga.source == .local { return manga }
 
         let initial = manga
         var working = manga
 
-        async let dexDetailTask: Manga? = initial.mangaDexId != nil
+        async let dexDetailTask: Manga? = (enabledProviders.contains(.mangaDex) && initial.mangaDexId != nil)
             ? (try? await mangaDexService.fetchMangaDetails(initial))
             : nil
-        async let aniDetailTask: Manga? = initial.anilistId != nil
+        async let aniDetailTask: Manga? = (enabledProviders.contains(.aniList) && initial.anilistId != nil)
             ? (try? await aniListService.fetchMangaDetails(initial))
             : nil
-        async let shikiDetailTask: Manga? = try? await shikimoriService.fetchMangaDetails(initial)
-        async let jikanDetailTask: Manga? = (initial.malId ?? initial.shikimoriId) != nil
+        async let shikiDetailTask: Manga? = enabledProviders.contains(.shikimori)
+            ? (try? await shikimoriService.fetchMangaDetails(initial))
+            : nil
+        async let jikanDetailTask: Manga? = (enabledProviders.contains(.jikan) && (initial.malId ?? initial.shikimoriId) != nil)
             ? (try? await jikanService.fetchMangaDetails(initial))
             : nil
+        async let kitsuDetailTask: Manga? = (enabledProviders.contains(.kitsu) && initial.kitsuId != nil)
+            ? (try? await kitsuService.fetchMangaDetails(initial))
+            : nil
+        async let muDetailTask: Manga? = enabledProviders.contains(.mangaUpdates)
+            ? (try? await mangaUpdatesService.fetchMangaDetails(initial))
+            : nil
 
-        let (dexDetailed, aniDetailed, shikiDetailed, jikanDetailed) = await (
-            dexDetailTask, aniDetailTask, shikiDetailTask, jikanDetailTask
+        let (dexDetailed, aniDetailed, shikiDetailed, jikanDetailed, kitsuDetailed, muDetailed) = await (
+            dexDetailTask, aniDetailTask, shikiDetailTask, jikanDetailTask, kitsuDetailTask, muDetailTask
         )
 
-        if let dexDetailed {
-            working = mergeTwoManga(primary: working, incoming: dexDetailed)
-        }
-        if let aniDetailed {
-            working = mergeTwoManga(primary: working, incoming: aniDetailed)
-        }
-        if let jikanDetailed {
-            working = mergeTwoManga(primary: working, incoming: jikanDetailed)
-        }
-        if let shikiDetailed {
-            working = shikimoriService.mergeEnriched(base: working, shikimori: shikiDetailed)
-        }
+        if let dexDetailed { working = mergeTwoManga(primary: working, incoming: dexDetailed) }
+        if let aniDetailed { working = mergeTwoManga(primary: working, incoming: aniDetailed) }
+        if let jikanDetailed { working = mergeTwoManga(primary: working, incoming: jikanDetailed) }
+        if let kitsuDetailed { working = mergeTwoManga(primary: working, incoming: kitsuDetailed) }
+        if let muDetailed { working = mergeTwoManga(primary: working, incoming: muDetailed) }
+        if let shikiDetailed { working = shikimoriService.mergeEnriched(base: working, shikimori: shikiDetailed) }
 
         return working
     }
@@ -310,7 +407,6 @@ final class CompositeMangaService {
     private func enrichItemsWithShikimori(_ items: [Manga]) async -> [Manga] {
         guard !items.isEmpty else { return [] }
 
-        // Step 1: Ultra-fast single GraphQL batch lookup for all MangaDex items that carry a MAL/Shikimori ID!
         let knownMalIds = items.compactMap { $0.shikimoriId ?? $0.malId }
         let batchById = await shikimoriService.fetchBatchByIds(knownMalIds)
 
@@ -321,7 +417,6 @@ final class CompositeMangaService {
             return item
         }
 
-        // Step 2: Title-based enrichment for remaining top items lacking Russian title, English title, or Russian synopsis
         await withTaskGroup(of: (Int, Manga).self) { group in
             var lookupsScheduled = 0
             for (index, item) in intermediate.enumerated() {
@@ -353,7 +448,7 @@ final class CompositeMangaService {
                 if item.mangaDexId == nil && item.availableTranslatedLanguages.isEmpty && checks < 6 {
                     checks += 1
                     group.addTask { [mangaDexService] in
-                        let lookupTerm = item.originalTitle ?? item.romajiTitle ?? item.title
+                        let lookupTerm = item.englishTitle ?? item.originalTitle ?? item.romajiTitle ?? item.title
                         let candidates = await mangaDexService.quickLookupByTitle(lookupTerm)
                         let itemNorms = Set(item.allSearchableTitles.map(RussianCatalogLocalization.normalizeForMatching).filter { !$0.isEmpty })
                         if let match = candidates.first(where: { cand in
@@ -385,14 +480,18 @@ final class CompositeMangaService {
         var translitIndexMap: [String: Int] = [:]
         var malIdIndexMap: [Int: Int] = [:]
         var dexIdIndexMap: [String: Int] = [:]
+        var kitsuIdIndexMap: [String: Int] = [:]
+        var muIdIndexMap: [Int: Int] = [:]
 
         func register(_ item: Manga) {
-            // Check exact ID matches first (mangaDexId or malId/shikimoriId),
-            // then exact normalized title, then transliteration-folded key ("Toukyou Ghoul" == "Tokyo Ghoul").
             var existingIdx: Int? = nil
             if let dexId = item.mangaDexId, let idx = dexIdIndexMap[dexId] {
                 existingIdx = idx
             } else if let mid = item.malId ?? item.shikimoriId, let idx = malIdIndexMap[mid] {
+                existingIdx = idx
+            } else if let kid = item.kitsuId, let idx = kitsuIdIndexMap[kid] {
+                existingIdx = idx
+            } else if let muid = item.mangaUpdatesId, let idx = muIdIndexMap[muid] {
                 existingIdx = idx
             } else {
                 let norms = item.allSearchableTitles
@@ -432,6 +531,8 @@ final class CompositeMangaService {
         func indexKeys(for item: Manga, at idx: Int) {
             if let dexId = item.mangaDexId { dexIdIndexMap[dexId] = idx }
             if let mid = item.malId ?? item.shikimoriId { malIdIndexMap[mid] = idx }
+            if let kid = item.kitsuId { kitsuIdIndexMap[kid] = idx }
+            if let muid = item.mangaUpdatesId { muIdIndexMap[muid] = idx }
             for title in item.allSearchableTitles {
                 let norm = RussianCatalogLocalization.normalizeForMatching(title)
                 if norm.count >= 3 && normIndexMap[norm] == nil {
@@ -451,7 +552,6 @@ final class CompositeMangaService {
             for item in batch { register(item) }
         }
 
-        // Apply translation availability filter accurately
         switch availabilityFilter {
         case .withTranslatedChapters:
             merged = merged.filter { item in
@@ -464,7 +564,6 @@ final class CompositeMangaService {
             break
         }
 
-        // Rank: verified target language chapters first -> Russian title present -> higher rating -> popularity
         return merged.sorted { lhs, rhs in
             let lHasLang = lhs.availableTranslatedLanguages.contains(where: { $0.lowercased() == language.rawValue })
             let rHasLang = rhs.availableTranslatedLanguages.contains(where: { $0.lowercased() == language.rawValue })
@@ -504,6 +603,15 @@ final class CompositeMangaService {
         let licensors = (primary.russianLicensors + incoming.russianLicensors).uniqued()
         let sources = (primary.contributingSources + incoming.contributingSources).uniqued()
 
+        let mergedChapters: Int? = {
+            switch (primary.totalChapters, incoming.totalChapters) {
+            case let (a?, b?): return max(a, b)
+            case let (a?, nil): return a
+            case let (nil, b?): return b
+            case (nil, nil): return nil
+            }
+        }()
+
         return Manga(
             id: primary.mangaDexId != nil ? primary.id : (incoming.mangaDexId != nil ? incoming.id : primary.id),
             source: primary.source,
@@ -512,6 +620,8 @@ final class CompositeMangaService {
             malId: primary.malId ?? incoming.malId,
             anilistId: primary.anilistId ?? incoming.anilistId,
             mangaDexId: primary.mangaDexId ?? incoming.mangaDexId,
+            kitsuId: primary.kitsuId ?? incoming.kitsuId,
+            mangaUpdatesId: primary.mangaUpdatesId ?? incoming.mangaUpdatesId,
             title: resolvedTitles.displayTitle,
             russianTitle: resolvedTitles.russianTitle,
             englishTitle: resolvedTitles.englishTitle,
@@ -539,7 +649,7 @@ final class CompositeMangaService {
             popularityCount: max(primary.popularityCount ?? 0, incoming.popularityCount ?? 0) > 0
                 ? max(primary.popularityCount ?? 0, incoming.popularityCount ?? 0)
                 : nil,
-            totalChapters: primary.totalChapters ?? incoming.totalChapters,
+            totalChapters: mergedChapters,
             totalVolumes: primary.totalVolumes ?? incoming.totalVolumes,
             externalLinks: (primary.externalLinks + incoming.externalLinks).uniqued(),
             updatedAt: primary.updatedAt ?? incoming.updatedAt

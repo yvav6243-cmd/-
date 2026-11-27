@@ -9,14 +9,52 @@ enum ChapterDeliveryKind: String, Codable, Hashable {
 enum ChapterContentSource: String, Codable, Hashable {
     case mangaDex = "mangadex"
     case localOffline = "local"
+    case mangaPlus = "mangaplus"
+    case webtoon = "webtoon"
+    case tapas = "tapas"
+    case comikey = "comikey"
+    case inkr = "inkr"
+    case kManga = "kmanga"
+    case officialRussian = "official_ru"
     case externalOfficial = "external"
 
     var displayName: String {
         switch self {
         case .mangaDex: return "MangaDex"
         case .localOffline: return "Офлайн-импорт"
+        case .mangaPlus: return "MANGA Plus"
+        case .webtoon: return "WEBTOON"
+        case .tapas: return "Tapas"
+        case .comikey: return "Comikey"
+        case .inkr: return "INKR"
+        case .kManga: return "K MANGA"
+        case .officialRussian: return "Офиц. издание РФ"
         case .externalOfficial: return "Официальный источник"
         }
+    }
+
+    var requiresExternalAppOrWeb: Bool {
+        switch self {
+        case .mangaDex, .localOffline:
+            return false
+        default:
+            return true
+        }
+    }
+
+    static func from(externalURL: URL?) -> ChapterContentSource {
+        guard let host = externalURL?.host?.lowercased() else { return .externalOfficial }
+        if host.contains("mangaplus.shueisha") { return .mangaPlus }
+        if host.contains("webtoons.com") || host.contains("naver.com") { return .webtoon }
+        if host.contains("tapas.io") { return .tapas }
+        if host.contains("comikey.com") { return .comikey }
+        if host.contains("inkr.com") { return .inkr }
+        if host.contains("kmanga.kodansha") || host.contains("kodansha.us") { return .kManga }
+        if host.contains("litres.ru") || host.contains("books.yandex") || host.contains("azbooka.ru")
+            || host.contains("ast.ru") || host.contains("xlm.ru") || host.contains("istari.ru") {
+            return .officialRussian
+        }
+        return .externalOfficial
     }
 }
 
@@ -80,7 +118,7 @@ struct Chapter: Identifiable, Codable, Hashable {
         } else {
             switch deliveryKind {
             case .localFiles: self.contentSource = .localOffline
-            case .externalOfficialURL: self.contentSource = .externalOfficial
+            case .externalOfficialURL: self.contentSource = ChapterContentSource.from(externalURL: externalURL)
             case .hostedPages: self.contentSource = .mangaDex
             }
         }

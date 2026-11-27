@@ -157,16 +157,30 @@ struct MangaDetailView: View {
                     savedPreferenceKey: savedRecord?.preferredTranslationGroupKey,
                     savedPreferenceName: savedRecord?.preferredTranslationGroupName,
                     savedChapterOverrides: savedRecord?.chapterTranslationOverrides ?? [:],
+                    enabledProviders: container.preferences.enabledProviders,
                     mangaService: container.mangaService,
                     readingService: container.readingService
                 )
             }
             if let vm = viewModel {
+                vm.enabledProviders = container.preferences.enabledProviders
                 let dexId = await vm.loadAllIfNeeded()
                 if let existing = savedRecord {
                     existing.updateMetadata(from: vm.manga)
                     if let dexId { existing.mangaDexId = dexId }
                     try? modelContext.save()
+                }
+                // Warm up next unread chapter metadata + first 2 pages in background for instant opening
+                if container.preferences.preloadNextChapterEnabled,
+                   let nextGroup = nextUnreadChapterGroup,
+                   nextGroup.selectedChapter.isDirectlyReadableInApp {
+                    let targetCh = nextGroup.selectedChapter
+                    let service = container.readingService
+                    let cache = container.imageCache
+                    let saver = container.preferences.useDataSaverImages
+                    Task.detached(priority: .utility) {
+                        await service.warmChapter(targetCh, useDataSaver: saver, imageCache: cache, prefetchFirstPages: 2)
+                    }
                 }
             }
         }
@@ -488,6 +502,32 @@ struct MangaDetailView: View {
                     Text("Пров. \(DateFormatters.relativeString(from: summary.lastRefreshedAt))")
                         .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
+                }
+            }
+
+            if let platforms = viewModel?.multiSourceReport?.authorizedPlatforms, !platforms.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(platforms.prefix(6)) { platform in
+                            if let url = URL(string: platform.url) {
+                                Link(destination: url) {
+                                    HStack(spacing: 4) {
+                                        Text(platform.platformName)
+                                        Text(platform.languageBadge)
+                                            .font(.system(size: 9, weight: .bold))
+                                            .opacity(0.75)
+                                        Image(systemName: "arrow.up.right")
+                                            .font(.system(size: 9, weight: .bold))
+                                    }
+                                    .font(.mfMicro)
+                                    .foregroundStyle(Color.accentColor)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4.5)
+                                    .background(Color.accentColor.opacity(0.10), in: Capsule(style: .continuous))
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1207,12 +1247,91 @@ struct MangaDetailView: View {
                 .foregroundStyle(.secondary)
 
             if !otherLanguages.isEmpty {
-                Text("Справочно: в источнике присутствуют главы на других языках (\(otherLanguages.prefix(5).map { $0.uppercased() }.joined(separator: ", "))), но они не подставляются вместо русского.")
-                    .font(.mfMicro)
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Доступны главы на других языках (автоподстановка отключена):")
+                        .font(.mfMicro)
+                        .foregroundStyle(.secondary)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(otherLanguages.prefix(6), id: \.self) { code in
+                                if let targetLang = ContentLanguage(rawValue: code.lowercased()), let vm = viewModel {
+                                    Button {
+                                        Haptics.selection()
+                                        Task { await vm.changeLanguage(targetLang) }
+                                    } label: {
+                                        Label("Открыть \(targetLang.shortBadge)", systemImage: "globe")
+                                            .font(.mfMicro)
+                                            .foregroundStyle(Color.accentColor)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(Color.accentColor.opacity(0.12), in: Capsule(style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                } else {
+                                    Text(code.uppercased())
+                                        .font(.mfMicro)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(Color.secondary.opacity(0.10), in: Capsule(style: .continuous))
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
-            if !links.isEmpty {
+            if let report = viewModel?.multiSourceReport, !report.providerReports.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Проверенные источники (\(report.providerReports.count)):")
+                        .font(.mfMicro)
+                        .foregroundStyle(.secondary)
+
+                    ForEach(report.providerReports) { item in
+                        HStack(spacing: 6) {
+                            Image(systemName: providerStatusIcon(for: item.state))
+                                .font(.system(size: 11))
+                                .foregroundStyle(providerStatusColor(for: item.state))
+                            Text("\(item.providerName): \(providerStatusSummary(for: item.state))")
+                                .font(.mfMicro)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                }
+                .padding(10)
+                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
+            if let authPlatforms = viewModel?.multiSourceReport?.authorizedPlatforms, !authPlatforms.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Официальные платформы чтения:")
+                        .font(.mfMicro)
+                        .foregroundStyle(.secondary)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(authPlatforms) { platform in
+                                if let url = URL(string: platform.url) {
+                                    Link(destination: url) {
+                                        HStack(spacing: 5) {
+                                            Text("\(platform.platformName) (\(platform.languageBadge))")
+                                            Image(systemName: "arrow.up.right")
+                                                .font(.system(size: 10, weight: .bold))
+                                        }
+                                        .font(.mfCaption)
+                                        .foregroundStyle(Color.accentColor)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(Color.accentColor.opacity(0.12), in: Capsule(style: .continuous))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if !links.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(links) { link in
@@ -1570,6 +1689,16 @@ struct MangaDetailView: View {
         )
         try? modelContext.save()
 
+        // Begin loading chapter page metadata & first 3 images immediately on tap before reader animation completes
+        if chapter.isDirectlyReadableInApp {
+            let service = container.readingService
+            let cache = container.imageCache
+            let saver = container.preferences.useDataSaverImages
+            Task.detached(priority: .userInitiated) {
+                await service.warmChapter(chapter, useDataSaver: saver, imageCache: cache, prefetchFirstPages: 3)
+            }
+        }
+
         container.presentReader(
             ReaderLaunchContext(
                 manga: activeManga,
@@ -1578,6 +1707,56 @@ struct MangaDetailView: View {
                 startPageIndex: max(0, startPage)
             )
         )
+    }
+
+    private func providerStatusIcon(for state: ProviderAvailabilityState) -> String {
+        switch state {
+        case .readableInApp: return "checkmark.circle.fill"
+        case .externalOfficialChapters, .officialPlatformOnly: return "arrow.up.right.circle.fill"
+        case .metadataCatalogOnly: return "list.bullet.rectangle.portrait"
+        case .unavailableInRequestedLanguage: return "globe"
+        case .disabledByUser: return "minus.circle"
+        case .error: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    private func providerStatusColor(for state: ProviderAvailabilityState) -> Color {
+        switch state {
+        case .readableInApp: return .green
+        case .externalOfficialChapters, .officialPlatformOnly: return Color.accentColor
+        case .metadataCatalogOnly: return .secondary
+        case .unavailableInRequestedLanguage, .error: return .orange
+        case .disabledByUser: return .secondary
+        }
+    }
+
+    private func providerStatusSummary(for state: ProviderAvailabilityState) -> String {
+        switch state {
+        case .readableInApp(let unique, _, let lang):
+            return "\(unique) гл. (\(lang)) доступны в читалке"
+        case .externalOfficialChapters(let count, let platform):
+            return "\(count) гл. на \(platform) (официальный переход)"
+        case .metadataCatalogOnly(let count, let latest, let groups):
+            var parts: [String] = []
+            if let count, count > 0 { parts.append("каталог \(count) гл.") }
+            else if let latest { parts.append("посл. гл. \(latest)") }
+            if !groups.isEmpty { parts.append("команды: \(groups.prefix(2).joined(separator: ", "))") }
+            return parts.isEmpty ? "только метаданные" : parts.joined(separator: " • ") + " (без прямых изображений)"
+        case .unavailableInRequestedLanguage(let other, let removed):
+            if removed > 0 {
+                return "0 открытых глав (удалено правообладателем: \(removed))"
+            }
+            if !other.isEmpty {
+                return "нет на выбранном языке; есть \(other.prefix(4).map { $0.uppercased() }.joined(separator: ", "))"
+            }
+            return "главы отсутствуют"
+        case .officialPlatformOnly(let platforms):
+            return platforms.joined(separator: ", ") + " (требуется официальное приложение/сайт)"
+        case .disabledByUser:
+            return "отключён в настройках"
+        case .error(let msg):
+            return "ошибка источника (\(msg))"
+        }
     }
 }
 
@@ -1708,11 +1887,14 @@ private struct ChapterGroupRow: View {
 
                 Spacer()
 
-                if !group.selectedChapter.isDirectlyReadableInApp {
-                    Label("Внешняя ссылка", systemImage: "arrow.up.right")
+                HStack(spacing: 4) {
+                    Image(systemName: group.selectedChapter.isDirectlyReadableInApp ? "server.rack" : "arrow.up.right")
+                        .font(.system(size: 9, weight: .semibold))
+                    Text(group.selectedChapter.contentSource.displayName)
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
                 }
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
             }
         }
         .padding(.horizontal, 14)

@@ -1,10 +1,79 @@
 import Foundation
 
+/// Thread-safe, TTL-bounded cache + in-flight deduplicator for resolved chapter page lists (`[ChapterPage]`).
+/// MangaDex At-Home tokens stay valid for 15 minutes; caching for 10 minutes makes chapter reopening
+/// and preloaded chapter transitions instantaneous with zero redundant At-Home network calls.
+final class ChapterPageListCache: @unchecked Sendable {
+    private struct CacheEntry {
+        let pages: [ChapterPage]
+        let expiresAt: Date
+    }
+
+    private let lock = NSLock()
+    private var entries: [String: CacheEntry] = [:]
+    private let ttlSeconds: TimeInterval
+
+    init(ttlSeconds: TimeInterval = 600) {
+        self.ttlSeconds = ttlSeconds
+    }
+
+    func key(chapterId: String, useDataSaver: Bool) -> String {
+        "\(chapterId)|\(useDataSaver ? "ds" : "orig")"
+    }
+
+    func get(chapterId: String, useDataSaver: Bool) -> [ChapterPage]? {
+        let cacheKey = key(chapterId: chapterId, useDataSaver: useDataSaver)
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries[cacheKey] else { return nil }
+        if entry.expiresAt <= Date() {
+            entries.removeValue(forKey: cacheKey)
+            return nil
+        }
+        return entry.pages
+    }
+
+    func set(_ pages: [ChapterPage], chapterId: String, useDataSaver: Bool) {
+        guard !pages.isEmpty else { return }
+        let cacheKey = key(chapterId: chapterId, useDataSaver: useDataSaver)
+        lock.lock()
+        entries[cacheKey] = CacheEntry(pages: pages, expiresAt: Date().addingTimeInterval(ttlSeconds))
+        if entries.count > 80 {
+            let now = Date()
+            entries = entries.filter { $0.value.expiresAt > now }
+        }
+        lock.unlock()
+    }
+
+    func removeAll() {
+        lock.lock()
+        entries.removeAll()
+        lock.unlock()
+    }
+}
+
+private actor InFlightPageListDeduplicator {
+    private var tasks: [String: Task<[ChapterPage], Error>] = [:]
+
+    func run(key: String, operation: @escaping @Sendable () async throws -> [ChapterPage]) async throws -> [ChapterPage] {
+        if let existing = tasks[key] {
+            return try await existing.value
+        }
+        let task = Task<[ChapterPage], Error> {
+            try await operation()
+        }
+        tasks[key] = task
+        defer { tasks[key] = nil }
+        return try await task.value
+    }
+}
+
 protocol ReadingContentProvider {
     func loadChapterFeed(
         for manga: Manga,
         preferredLanguage: ContentLanguage,
         forceRefresh: Bool,
+        enabledProviders: Set<MetadataSourceKind>,
         onProgress: (@Sendable (_ loaded: Int, _ total: Int) -> Void)?
     ) async throws -> ChapterFeedLoadResult
 
@@ -14,22 +83,65 @@ protocol ReadingContentProvider {
     ) async throws -> [ChapterPage]
 }
 
-final class ReadingCoordinatorService: ReadingContentProvider {
+final class ReadingCoordinatorService: ReadingContentProvider, @unchecked Sendable {
     private let mangaDexReader: MangaDexReadingService
     private let localStore: LocalChapterStore
+    private let kitsuService: KitsuMetadataService
+    private let mangaUpdatesService: MangaUpdatesService
+    private let pageCache: ChapterPageListCache
+    private let pageDeduplicator = InFlightPageListDeduplicator()
 
     init(
         mangaDexReader: MangaDexReadingService = MangaDexReadingService(),
-        localStore: LocalChapterStore = .shared
+        localStore: LocalChapterStore = .shared,
+        kitsuService: KitsuMetadataService = KitsuMetadataService(),
+        mangaUpdatesService: MangaUpdatesService = MangaUpdatesService(),
+        pageCache: ChapterPageListCache = ChapterPageListCache()
     ) {
         self.mangaDexReader = mangaDexReader
         self.localStore = localStore
+        self.kitsuService = kitsuService
+        self.mangaUpdatesService = mangaUpdatesService
+        self.pageCache = pageCache
+    }
+
+    /// Synchronous fast-path check for cached chapter pages (eliminates loading spinner on chapter reopen / preloaded Next Chapter).
+    func cachedChapterPages(for chapter: Chapter, useDataSaver: Bool) -> [ChapterPage]? {
+        if chapter.deliveryKind == .localFiles {
+            let local = localStore.loadPages(mangaId: chapter.mangaId, chapterId: chapter.id)
+            return local.isEmpty ? nil : local
+        }
+        return pageCache.get(chapterId: chapter.id, useDataSaver: useDataSaver)
+    }
+
+    /// Background warm-up: resolves & caches chapter page metadata and immediately begins prefetching the first 2-3 images
+    /// so opening or transitioning to this chapter feels instantaneous.
+    func warmChapter(
+        _ chapter: Chapter,
+        useDataSaver: Bool,
+        imageCache: ImageCacheService = .shared,
+        prefetchFirstPages: Int = 3
+    ) async {
+        guard chapter.isDirectlyReadableInApp else { return }
+        guard let pages = try? await loadChapterPages(for: chapter, useDataSaver: useDataSaver),
+              !pages.isEmpty else {
+            return
+        }
+        let firstURLs = pages.prefix(max(1, prefetchFirstPages)).compactMap { $0.localFileURL ?? $0.remoteURL }
+        if !firstURLs.isEmpty {
+            imageCache.updatePrefetchWindow(priorityURLs: firstURLs, backgroundURLs: [])
+        }
+    }
+
+    func clearPageMetadataCache() {
+        pageCache.removeAll()
     }
 
     func loadChapterFeed(
         for manga: Manga,
         preferredLanguage: ContentLanguage = .russian,
         forceRefresh: Bool = false,
+        enabledProviders: Set<MetadataSourceKind> = Set(MetadataSourceKind.remoteProviders),
         onProgress: (@Sendable (_ loaded: Int, _ total: Int) -> Void)? = nil
     ) async throws -> ChapterFeedLoadResult {
         let localChapters = localStore.listChapters(for: manga.id)
@@ -45,6 +157,22 @@ final class ReadingCoordinatorService: ReadingContentProvider {
                 unavailableRemovedCount: 0,
                 fetchedAt: Date()
             )
+            let localReport = MultiSourceAvailabilityReport(
+                checkedAt: Date(),
+                providerReports: [
+                    ProviderAvailabilityReport(
+                        providerId: "local",
+                        providerName: "Локальная библиотека",
+                        state: .readableInApp(uniqueChapters: localChapters.count, releaseCount: localChapters.count, language: "RU"),
+                        requiresAuthentication: false
+                    )
+                ],
+                otherAvailableLanguages: [],
+                authorizedPlatforms: [],
+                discoveredTotalChapters: localChapters.count,
+                discoveredLatestChapter: localChapters.last?.numberText,
+                discoveredGroups: []
+            )
             if localChapters.isEmpty {
                 return ChapterFeedLoadResult(
                     availability: .trackingOnly(
@@ -52,25 +180,55 @@ final class ReadingCoordinatorService: ReadingContentProvider {
                         officialLinks: []
                     ),
                     resolvedMangaDexId: nil,
-                    metadata: localMeta
+                    metadata: localMeta,
+                    multiSourceReport: localReport
                 )
             }
             return ChapterFeedLoadResult(
                 availability: .available(chapters: localChapters, matchedMangaDexTitle: nil),
                 resolvedMangaDexId: nil,
-                metadata: localMeta
+                metadata: localMeta,
+                multiSourceReport: localReport
             )
         }
 
-        do {
-            guard let resolved = try await mangaDexReader.resolveMangaDexEntry(
-                for: manga,
-                preferredLanguage: preferredLanguage,
-                bypassCache: forceRefresh
-            ) else {
+        // Launch secondary catalog/official-platform discovery in parallel with MangaDex chapter retrieval
+        // (strictly fault-isolated: failures in Kitsu or MangaUpdates NEVER block or break MangaDex reading!)
+        let shouldQueryKitsu = enabledProviders.contains(.kitsu)
+        let shouldQueryMU = enabledProviders.contains(.mangaUpdates)
+
+        async let kitsuCatalogTask = shouldQueryKitsu
+            ? await kitsuService.fetchChapterCatalogSummary(for: manga)
+            : nil
+        async let muSummaryTask = shouldQueryMU
+            ? await mangaUpdatesService.fetchSeriesReleaseSummary(for: manga)
+            : nil
+
+        // Primary remote reading provider: MangaDex
+        var resolvedDex: ResolvedMangaDexEntry? = nil
+        var dexFetchResult: MangaDexChapterFetchResult? = nil
+        var dexErrorMessage: String? = nil
+
+        if enabledProviders.contains(.mangaDex) {
+            do {
+                resolvedDex = try await mangaDexReader.resolveMangaDexEntry(
+                    for: manga,
+                    preferredLanguage: preferredLanguage,
+                    bypassCache: forceRefresh
+                )
+                if let resolved = resolvedDex {
+                    dexFetchResult = try await mangaDexReader.fetchAllChaptersWithMetadata(
+                        mangaId: manga.id,
+                        mangaDexId: resolved.id,
+                        language: preferredLanguage,
+                        bypassCache: forceRefresh,
+                        onProgress: onProgress
+                    )
+                }
+            } catch let error as NetworkError where error.isOfflineError {
                 if !localChapters.isEmpty {
                     let meta = ChapterFeedMetadata(
-                        providerName: "Локальный импорт",
+                        providerName: "Офлайн-импорт",
                         providerReportedReleaseCount: localChapters.count,
                         fetchedReleaseCount: localChapters.count,
                         pagesFetched: 1,
@@ -81,44 +239,78 @@ final class ReadingCoordinatorService: ReadingContentProvider {
                     )
                     return ChapterFeedLoadResult(
                         availability: .available(chapters: localChapters, matchedMangaDexTitle: nil),
-                        resolvedMangaDexId: nil,
+                        resolvedMangaDexId: manga.mangaDexId,
                         metadata: meta
                     )
                 }
-                let reasonText: String
-                if preferredLanguage == .russian {
-                    if !manga.russianLicensors.isEmpty {
-                        reasonText = "Главы на русском языке не размещены в открытом каталоге MangaDex (официальный издатель в РФ: \(manga.russianLicensors.joined(separator: ", "))). Вы можете отслеживать прогресс чтения или импортировать собственные офлайн-главы."
-                    } else {
-                        reasonText = "Перевод на русский язык не найден в открытых авторизованных источниках. Английские главы автоматически не подставляются."
-                    }
-                } else {
-                    reasonText = "Главы на выбранном языке (\(preferredLanguage.displayName)) не найдены в открытых источниках."
-                }
-                return ChapterFeedLoadResult(
-                    availability: .unavailableInLanguage(
-                        requestedLanguage: preferredLanguage,
-                        reason: reasonText,
-                        otherLanguages: [],
-                        officialLinks: manga.externalLinks
-                    ),
-                    resolvedMangaDexId: nil,
-                    metadata: .empty
-                )
+                throw error
+            } catch {
+                dexErrorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
+        }
 
-            let fetchResult = try await mangaDexReader.fetchAllChaptersWithMetadata(
-                mangaId: manga.id,
-                mangaDexId: resolved.id,
-                language: preferredLanguage,
-                bypassCache: forceRefresh,
-                onProgress: onProgress
-            )
+        let (kitsuCatalog, muSummary) = await (kitsuCatalogTask, muSummaryTask)
 
-            let combined = mergeChapters(local: localChapters, remote: fetchResult.chapters)
-            let providerLabel = localChapters.isEmpty ? "MangaDex" : "MangaDex + Офлайн"
+        let remoteChapters = dexFetchResult?.chapters ?? []
+        let combined = mergeChapters(local: localChapters, remote: remoteChapters)
+        let authorizedPlatforms = OfficialPlatformsCatalogService.collectAuthorizedPlatforms(
+            for: manga,
+            additionalLinks: muSummary?.officialLinks ?? []
+        )
 
-            if combined.isEmpty {
+        // Assemble transparent per-provider availability diagnostics
+        var providerReports: [ProviderAvailabilityReport] = []
+        if !localChapters.isEmpty {
+            providerReports.append(ProviderAvailabilityReport(
+                providerId: "local",
+                providerName: "Офлайн-импорт",
+                state: .readableInApp(uniqueChapters: localChapters.count, releaseCount: localChapters.count, language: "RU"),
+                requiresAuthentication: false
+            ))
+        }
+
+        var otherLangs: [String] = []
+        var unavailableCount = 0
+
+        if !enabledProviders.contains(.mangaDex) {
+            providerReports.append(ProviderAvailabilityReport(
+                providerId: "mangadex",
+                providerName: "MangaDex",
+                state: .disabledByUser,
+                requiresAuthentication: false
+            ))
+        } else if let dexErrorMessage {
+            providerReports.append(ProviderAvailabilityReport(
+                providerId: "mangadex",
+                providerName: "MangaDex",
+                state: .error(message: dexErrorMessage),
+                requiresAuthentication: false
+            ))
+        } else if let resolved = resolvedDex, let fetch = dexFetchResult {
+            let dexGroups = ChapterDeduplicationEngine.buildChapterGroups(from: fetch.chapters, preferredLanguage: preferredLanguage)
+            let readableCount = dexGroups.filter(\.isDirectlyReadableInApp).count
+            let externalCount = dexGroups.count - readableCount
+
+            if readableCount > 0 {
+                providerReports.append(ProviderAvailabilityReport(
+                    providerId: "mangadex",
+                    providerName: "MangaDex",
+                    state: .readableInApp(
+                        uniqueChapters: readableCount,
+                        releaseCount: fetch.providerReportedTotal,
+                        language: preferredLanguage.shortBadge
+                    ),
+                    requiresAuthentication: false
+                ))
+            } else if externalCount > 0 {
+                let firstPlatform = dexGroups.first?.selectedChapter.contentSource.displayName ?? "Официальный источник"
+                providerReports.append(ProviderAvailabilityReport(
+                    providerId: "mangadex",
+                    providerName: firstPlatform,
+                    state: .externalOfficialChapters(chapterCount: externalCount, platform: firstPlatform),
+                    requiresAuthentication: true
+                ))
+            } else {
                 async let allLangsTask: [String] = resolved.availableLanguages.isEmpty
                     ? await mangaDexReader.fetchAvailableLanguagesForManga(mangaDexId: resolved.id)
                     : resolved.availableLanguages
@@ -126,92 +318,144 @@ final class ReadingCoordinatorService: ReadingContentProvider {
                     mangaDexId: resolved.id,
                     language: preferredLanguage
                 )
+                let (allLangs, removed) = await (allLangsTask, unavailableCountTask)
+                otherLangs = allLangs.filter { $0.lowercased() != preferredLanguage.rawValue.lowercased() }.uniqued()
+                unavailableCount = removed
 
-                let (allLangs, unavailableCount) = await (allLangsTask, unavailableCountTask)
-                let otherLangs = allLangs.filter { $0.lowercased() != preferredLanguage.rawValue.lowercased() }
-
-                let noTranslationReason: String
-                if preferredLanguage == .russian {
-                    if unavailableCount > 0 {
-                        noTranslationReason = "На MangaDex числятся \(unavailableCount) недоступных/скрытых глав на русском (удалены по запросу правообладателя). Открытые страницы для чтения сейчас отсутствуют; другие языки не подставляются."
-                    } else if !manga.russianLicensors.isEmpty {
-                        noTranslationReason = "Главы на русском языке отсутствуют на MangaDex (лицензиар в РФ: \(manga.russianLicensors.joined(separator: ", "))). Другие языки автоматически не подставляются."
-                    } else {
-                        noTranslationReason = "Для этого тайтла на MangaDex сейчас нет загруженных глав на русском языке. Английские главы не подставляются."
-                    }
-                } else if unavailableCount > 0 {
-                    noTranslationReason = "На MangaDex числятся \(unavailableCount) недоступных глав на языке «\(preferredLanguage.displayName)» (ограничения правообладателя)."
-                } else {
-                    noTranslationReason = "Главы на языке «\(preferredLanguage.displayName)» отсутствуют на MangaDex."
-                }
-
-                let meta = ChapterFeedMetadata(
+                providerReports.append(ProviderAvailabilityReport(
+                    providerId: "mangadex",
                     providerName: "MangaDex",
-                    providerReportedReleaseCount: 0,
-                    fetchedReleaseCount: 0,
-                    pagesFetched: fetchResult.pagesFetched,
-                    failedPageCount: fetchResult.failedPageCount,
-                    isTruncatedByProviderLimit: false,
-                    unavailableRemovedCount: unavailableCount,
-                    fetchedAt: Date()
-                )
+                    state: .unavailableInRequestedLanguage(otherLanguages: otherLangs, removedCount: removed),
+                    requiresAuthentication: false
+                ))
+            }
+        } else {
+            providerReports.append(ProviderAvailabilityReport(
+                providerId: "mangadex",
+                providerName: "MangaDex",
+                state: .unavailableInRequestedLanguage(otherLanguages: [], removedCount: 0),
+                requiresAuthentication: false
+            ))
+        }
 
-                return ChapterFeedLoadResult(
-                    availability: .unavailableInLanguage(
-                        requestedLanguage: preferredLanguage,
-                        reason: noTranslationReason,
-                        otherLanguages: otherLangs,
-                        officialLinks: manga.externalLinks
-                    ),
-                    resolvedMangaDexId: resolved.id,
-                    metadata: meta
-                )
+        if let kitsu = kitsuCatalog, kitsu.chapterCount > 0 {
+            providerReports.append(ProviderAvailabilityReport(
+                providerId: "kitsu",
+                providerName: "Kitsu",
+                state: .metadataCatalogOnly(chapterCount: kitsu.chapterCount, latestChapter: kitsu.latestChapter, groups: []),
+                requiresAuthentication: false
+            ))
+        }
+
+        if let mu = muSummary, (mu.latestChapter ?? 0) > 0 || !mu.activeGroups.isEmpty || !mu.officialLinks.isEmpty {
+            providerReports.append(ProviderAvailabilityReport(
+                providerId: "mangaupdates",
+                providerName: "MangaUpdates",
+                state: .metadataCatalogOnly(
+                    chapterCount: mu.latestChapter,
+                    latestChapter: mu.latestChapter.map(String.init),
+                    groups: Array(mu.activeGroups.prefix(6))
+                ),
+                requiresAuthentication: false
+            ))
+        }
+
+        if !authorizedPlatforms.isEmpty || !manga.russianLicensors.isEmpty {
+            let platformNames = (authorizedPlatforms.map(\.platformName) + manga.russianLicensors).uniqued()
+            providerReports.append(ProviderAvailabilityReport(
+                providerId: "official-platforms",
+                providerName: "Официальные платформы",
+                state: .officialPlatformOnly(platforms: Array(platformNames.prefix(5))),
+                requiresAuthentication: true
+            ))
+        }
+
+        let discoveredTotal = [manga.totalChapters, kitsuCatalog?.chapterCount, muSummary?.latestChapter]
+            .compactMap { $0 }
+            .filter { $0 > 0 }
+            .max()
+        let discoveredLatest = muSummary?.latestChapter.map(String.init) ?? kitsuCatalog?.latestChapter
+
+        let multiSourceReport = MultiSourceAvailabilityReport(
+            checkedAt: Date(),
+            providerReports: providerReports,
+            otherAvailableLanguages: otherLangs,
+            authorizedPlatforms: authorizedPlatforms,
+            discoveredTotalChapters: discoveredTotal,
+            discoveredLatestChapter: discoveredLatest,
+            discoveredGroups: muSummary?.activeGroups ?? []
+        )
+
+        if combined.isEmpty {
+            let noTranslationReason: String
+            if preferredLanguage == .russian {
+                if unavailableCount > 0 {
+                    noTranslationReason = "На MangaDex числятся \(unavailableCount) удалённых/недоступных глав на русском (ограничения правообладателя). Открытые страницы отсутствуют; другие языки автоматически не подставляются."
+                } else if !authorizedPlatforms.isEmpty {
+                    let names = authorizedPlatforms.prefix(3).map(\.platformName).joined(separator: ", ")
+                    noTranslationReason = "Открытые главы на русском отсутствуют, но тайтл доступен на официальных платформах (\(names))."
+                } else if !manga.russianLicensors.isEmpty {
+                    noTranslationReason = "Главы на русском языке отсутствуют в открытом доступе (официальный издатель в РФ: \(manga.russianLicensors.joined(separator: ", ")))."
+                } else {
+                    noTranslationReason = "Проверены все подключённые источники — открытые главы на русском языке сейчас отсутствуют."
+                }
+            } else if unavailableCount > 0 {
+                noTranslationReason = "На MangaDex числятся \(unavailableCount) недоступных глав на языке «\(preferredLanguage.displayName)» (ограничения правообладателя)."
+            } else {
+                noTranslationReason = "Проверены все подключённые источники — главы на языке «\(preferredLanguage.displayName)» отсутствуют."
             }
 
             let meta = ChapterFeedMetadata(
-                providerName: providerLabel,
-                providerReportedReleaseCount: fetchResult.providerReportedTotal + localChapters.count,
-                fetchedReleaseCount: combined.count,
-                pagesFetched: fetchResult.pagesFetched,
-                failedPageCount: fetchResult.failedPageCount,
-                isTruncatedByProviderLimit: fetchResult.isTruncatedByProviderLimit,
-                unavailableRemovedCount: 0,
+                providerName: "Мульти-проверка (\(providerReports.count) ист.)",
+                providerReportedReleaseCount: 0,
+                fetchedReleaseCount: 0,
+                pagesFetched: dexFetchResult?.pagesFetched ?? 0,
+                failedPageCount: dexFetchResult?.failedPageCount ?? 0,
+                isTruncatedByProviderLimit: false,
+                unavailableRemovedCount: unavailableCount,
                 fetchedAt: Date()
             )
 
-            let hasHostedOrLocal = combined.contains(where: \.isDirectlyReadableInApp)
-            if hasHostedOrLocal {
-                return ChapterFeedLoadResult(
-                    availability: .available(chapters: combined, matchedMangaDexTitle: resolved.matchedTitle),
-                    resolvedMangaDexId: resolved.id,
-                    metadata: meta
-                )
-            } else {
-                return ChapterFeedLoadResult(
-                    availability: .externalOnly(chapters: combined, officialLinks: manga.externalLinks),
-                    resolvedMangaDexId: resolved.id,
-                    metadata: meta
-                )
-            }
-        } catch let error as NetworkError where error.isOfflineError {
-            if !localChapters.isEmpty {
-                let meta = ChapterFeedMetadata(
-                    providerName: "Офлайн-импорт",
-                    providerReportedReleaseCount: localChapters.count,
-                    fetchedReleaseCount: localChapters.count,
-                    pagesFetched: 1,
-                    failedPageCount: 0,
-                    isTruncatedByProviderLimit: false,
-                    unavailableRemovedCount: 0,
-                    fetchedAt: Date()
-                )
-                return ChapterFeedLoadResult(
-                    availability: .available(chapters: localChapters, matchedMangaDexTitle: nil),
-                    resolvedMangaDexId: manga.mangaDexId,
-                    metadata: meta
-                )
-            }
-            throw error
+            return ChapterFeedLoadResult(
+                availability: .unavailableInLanguage(
+                    requestedLanguage: preferredLanguage,
+                    reason: noTranslationReason,
+                    otherLanguages: otherLangs,
+                    officialLinks: manga.externalLinks
+                ),
+                resolvedMangaDexId: resolvedDex?.id,
+                metadata: meta,
+                multiSourceReport: multiSourceReport
+            )
+        }
+
+        let providerLabel = localChapters.isEmpty ? "MangaDex" : "MangaDex + Офлайн"
+        let meta = ChapterFeedMetadata(
+            providerName: providerLabel,
+            providerReportedReleaseCount: (dexFetchResult?.providerReportedTotal ?? 0) + localChapters.count,
+            fetchedReleaseCount: combined.count,
+            pagesFetched: max(1, dexFetchResult?.pagesFetched ?? 1),
+            failedPageCount: dexFetchResult?.failedPageCount ?? 0,
+            isTruncatedByProviderLimit: dexFetchResult?.isTruncatedByProviderLimit ?? false,
+            unavailableRemovedCount: 0,
+            fetchedAt: Date()
+        )
+
+        let hasHostedOrLocal = combined.contains(where: \.isDirectlyReadableInApp)
+        if hasHostedOrLocal {
+            return ChapterFeedLoadResult(
+                availability: .available(chapters: combined, matchedMangaDexTitle: resolvedDex?.matchedTitle),
+                resolvedMangaDexId: resolvedDex?.id,
+                metadata: meta,
+                multiSourceReport: multiSourceReport
+            )
+        } else {
+            return ChapterFeedLoadResult(
+                availability: .externalOnly(chapters: combined, officialLinks: manga.externalLinks),
+                resolvedMangaDexId: resolvedDex?.id,
+                metadata: meta,
+                multiSourceReport: multiSourceReport
+            )
         }
     }
 
@@ -227,12 +471,22 @@ final class ReadingCoordinatorService: ReadingContentProvider {
             }
             return pages
         case .hostedPages:
-            return try await mangaDexReader.fetchChapterPages(
-                chapterId: chapter.providerId,
-                useDataSaver: useDataSaver
-            )
+            // Instant cache hit (0 network round-trips when reopening or preloaded!)
+            if let cached = pageCache.get(chapterId: chapter.id, useDataSaver: useDataSaver) {
+                return cached
+            }
+            // Deduplicate concurrent At-Home requests (e.g. warmChapter + open reader simultaneously)
+            let dedupKey = pageCache.key(chapterId: chapter.id, useDataSaver: useDataSaver)
+            let pages = try await pageDeduplicator.run(key: dedupKey) { [mangaDexReader] in
+                try await mangaDexReader.fetchChapterPages(
+                    chapterId: chapter.providerId,
+                    useDataSaver: useDataSaver
+                )
+            }
+            pageCache.set(pages, chapterId: chapter.id, useDataSaver: useDataSaver)
+            return pages
         case .externalOfficialURL:
-            throw NetworkError.contentUnavailable("Эта глава доступна только по внешней ссылке на сайте официального издателя.")
+            throw NetworkError.contentUnavailable("Эта глава доступна только на официальной платформе (\(chapter.contentSource.displayName)).")
         }
     }
 
@@ -240,9 +494,14 @@ final class ReadingCoordinatorService: ReadingContentProvider {
         for manga: Manga,
         language: ContentLanguage,
         availability: ChapterFeedAvailability,
-        metadata: ChapterFeedMetadata? = nil
+        metadata: ChapterFeedMetadata? = nil,
+        multiSourceReport: MultiSourceAvailabilityReport? = nil
     ) -> ChapterFeedSummary {
         let meta = metadata ?? .empty
+        let knownTotal = [manga.totalChapters, multiSourceReport?.discoveredTotalChapters]
+            .compactMap { $0 }
+            .filter { $0 > 0 }
+            .max()
 
         switch availability {
         case .available(let chapters, _):
@@ -252,7 +511,7 @@ final class ReadingCoordinatorService: ReadingContentProvider {
             )
             let coverage = ChapterDeduplicationEngine.analyzeCatalogCoverage(
                 groups: groups,
-                knownTotalChapters: manga.totalChapters,
+                knownTotalChapters: knownTotal,
                 failedPageCount: meta.failedPageCount,
                 isTruncatedByProviderLimit: meta.isTruncatedByProviderLimit
             )
@@ -266,18 +525,17 @@ final class ReadingCoordinatorService: ReadingContentProvider {
                 return latestGroup.selectedChapter.displayNumberLabel
             }()
 
-            // NEVER claim full translation if regular chapters are missing, incomplete, or pages failed
             let isTrulyFullTranslation = manga.status == .finished
-                && (manga.totalChapters ?? 0) > 0
+                && (knownTotal ?? 0) > 0
                 && !coverage.isPartialCatalog
-                && coverage.regularChapterCount >= (manga.totalChapters ?? 0)
+                && coverage.regularChapterCount >= (knownTotal ?? 0)
                 && coverage.readableUniqueGroups > 0
 
             let status: RussianTranslationStatus = isTrulyFullTranslation
                 ? .fullTranslation(availableChapters: coverage.readableUniqueGroups)
                 : .partialTranslation(
                     availableChapters: coverage.readableUniqueGroups,
-                    totalChapters: manga.totalChapters
+                    totalChapters: knownTotal
                 )
 
             let reportedReleases = meta.providerReportedReleaseCount > 0
@@ -290,7 +548,7 @@ final class ReadingCoordinatorService: ReadingContentProvider {
                 readableUniqueChapters: coverage.readableUniqueGroups,
                 externalOnlyUniqueChapters: coverage.externalOnlyUniqueGroups,
                 providerReportedReleaseCount: reportedReleases,
-                providerReportedTotalChapters: manga.totalChapters,
+                providerReportedTotalChapters: knownTotal,
                 missingRegularChapterCount: coverage.missingRegularChapterCount,
                 decimalAndSpecialCount: coverage.decimalAndSpecialCount,
                 latestChapterNumberText: latestNumText,
@@ -314,7 +572,7 @@ final class ReadingCoordinatorService: ReadingContentProvider {
             )
             let coverage = ChapterDeduplicationEngine.analyzeCatalogCoverage(
                 groups: groups,
-                knownTotalChapters: manga.totalChapters,
+                knownTotalChapters: knownTotal,
                 failedPageCount: meta.failedPageCount,
                 isTruncatedByProviderLimit: meta.isTruncatedByProviderLimit
             )
@@ -330,7 +588,7 @@ final class ReadingCoordinatorService: ReadingContentProvider {
                 readableUniqueChapters: 0,
                 externalOnlyUniqueChapters: coverage.externalOnlyUniqueGroups,
                 providerReportedReleaseCount: max(meta.providerReportedReleaseCount, chapters.count),
-                providerReportedTotalChapters: manga.totalChapters,
+                providerReportedTotalChapters: knownTotal,
                 missingRegularChapterCount: coverage.missingRegularChapterCount,
                 decimalAndSpecialCount: coverage.decimalAndSpecialCount,
                 latestChapterNumberText: latestNumText,
@@ -356,10 +614,10 @@ final class ReadingCoordinatorService: ReadingContentProvider {
                 totalUniqueChapters: 0,
                 readableUniqueChapters: 0,
                 providerReportedReleaseCount: 0,
-                providerReportedTotalChapters: manga.totalChapters,
-                missingRegularChapterCount: manga.totalChapters ?? 0,
-                latestChapterNumberText: nil,
-                translationGroups: [],
+                providerReportedTotalChapters: knownTotal,
+                missingRegularChapterCount: knownTotal ?? 0,
+                latestChapterNumberText: multiSourceReport?.discoveredLatestChapter,
+                translationGroups: multiSourceReport?.discoveredGroups ?? [],
                 pagesFetched: meta.pagesFetched,
                 failedPageCount: meta.failedPageCount,
                 isPartialCatalog: true,
@@ -376,9 +634,9 @@ final class ReadingCoordinatorService: ReadingContentProvider {
                 totalUniqueChapters: 0,
                 readableUniqueChapters: 0,
                 providerReportedReleaseCount: 0,
-                providerReportedTotalChapters: manga.totalChapters,
-                missingRegularChapterCount: manga.totalChapters ?? 0,
-                latestChapterNumberText: nil,
+                providerReportedTotalChapters: knownTotal,
+                missingRegularChapterCount: knownTotal ?? 0,
+                latestChapterNumberText: multiSourceReport?.discoveredLatestChapter,
                 translationGroups: [],
                 pagesFetched: meta.pagesFetched,
                 failedPageCount: meta.failedPageCount,

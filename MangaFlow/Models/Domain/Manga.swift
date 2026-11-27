@@ -98,6 +98,19 @@ struct ChapterFeedLoadResult {
     let availability: ChapterFeedAvailability
     let resolvedMangaDexId: String?
     let metadata: ChapterFeedMetadata
+    let multiSourceReport: MultiSourceAvailabilityReport
+
+    init(
+        availability: ChapterFeedAvailability,
+        resolvedMangaDexId: String?,
+        metadata: ChapterFeedMetadata,
+        multiSourceReport: MultiSourceAvailabilityReport = .empty
+    ) {
+        self.availability = availability
+        self.resolvedMangaDexId = resolvedMangaDexId
+        self.metadata = metadata
+        self.multiSourceReport = multiSourceReport
+    }
 }
 
 struct ChapterFeedSummary: Equatable {
@@ -172,16 +185,20 @@ enum MetadataSourceKind: String, CaseIterable, Codable, Identifiable, Hashable {
     case mangaDex = "mangadex"
     case aniList = "anilist"
     case jikan = "jikan"
+    case kitsu = "kitsu"
+    case mangaUpdates = "mangaupdates"
     case local = "local"
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .shikimori: return "Shikimori + MangaDex (RU)"
-        case .mangaDex: return "MangaDex (RU)"
-        case .aniList: return "AniList + Shikimori (RU)"
-        case .jikan: return "MyAnimeList (Jikan) + RU"
+        case .shikimori: return "Shikimori (RU метаданные)"
+        case .mangaDex: return "MangaDex (главы + RU/EN)"
+        case .aniList: return "AniList (каталог + оф. ссылки)"
+        case .jikan: return "MyAnimeList / Jikan"
+        case .kitsu: return "Kitsu (каталог + список глав)"
+        case .mangaUpdates: return "MangaUpdates (релизы + издатели)"
         case .local: return "Локальная библиотека"
         }
     }
@@ -192,13 +209,74 @@ enum MetadataSourceKind: String, CaseIterable, Codable, Identifiable, Hashable {
         case .mangaDex: return "MangaDex"
         case .aniList: return "AniList"
         case .jikan: return "MAL"
+        case .kitsu: return "Kitsu"
+        case .mangaUpdates: return "MangaUpdates"
         case .local: return "Локально"
         }
     }
 
-    static var remoteProviders: [MetadataSourceKind] {
-        [.shikimori, .mangaDex, .aniList, .jikan]
+    var capabilitiesDescription: String {
+        switch self {
+        case .shikimori: return "Русские названия, описания, жанры, авторы и лицензиары РФ"
+        case .mangaDex: return "Открытые главы в читалке, команды перевода и официальные внешние главы"
+        case .aniList: return "Глобальный каталог, баннеры и ссылки на WEBTOON, Tapas, MANGA Plus"
+        case .jikan: return "Рейтинги MyAnimeList, количество глав и перекрёстная сверка ID"
+        case .kitsu: return "Каталог манги/манхвы, постеры и постраничный список глав"
+        case .mangaUpdates: return "Трекер релизов всех команд перевода и официальные платформы (Tapas, Comikey, INKR, K MANGA)"
+        case .local: return "Ваши импортированные офлайн-главы на устройстве"
+        }
     }
+
+    static var remoteProviders: [MetadataSourceKind] {
+        [.shikimori, .mangaDex, .aniList, .jikan, .kitsu, .mangaUpdates]
+    }
+}
+
+struct AuthorizedPlatformLink: Identifiable, Hashable, Codable {
+    var id: String { "\(platformName)::\(url)" }
+    let platformName: String
+    let url: String
+    let languageBadge: String
+    let sourceKind: ChapterContentSource
+    let requiresOfficialAppOrAuth: Bool
+}
+
+enum ProviderAvailabilityState: Equatable {
+    case readableInApp(uniqueChapters: Int, releaseCount: Int, language: String)
+    case externalOfficialChapters(chapterCount: Int, platform: String)
+    case metadataCatalogOnly(chapterCount: Int?, latestChapter: String?, groups: [String])
+    case unavailableInRequestedLanguage(otherLanguages: [String], removedCount: Int)
+    case officialPlatformOnly(platforms: [String])
+    case disabledByUser
+    case error(message: String)
+}
+
+struct ProviderAvailabilityReport: Identifiable, Equatable {
+    var id: String { providerId }
+    let providerId: String
+    let providerName: String
+    let state: ProviderAvailabilityState
+    let requiresAuthentication: Bool
+}
+
+struct MultiSourceAvailabilityReport: Equatable {
+    let checkedAt: Date
+    let providerReports: [ProviderAvailabilityReport]
+    let otherAvailableLanguages: [String]
+    let authorizedPlatforms: [AuthorizedPlatformLink]
+    let discoveredTotalChapters: Int?
+    let discoveredLatestChapter: String?
+    let discoveredGroups: [String]
+
+    static let empty = MultiSourceAvailabilityReport(
+        checkedAt: Date(),
+        providerReports: [],
+        otherAvailableLanguages: [],
+        authorizedPlatforms: [],
+        discoveredTotalChapters: nil,
+        discoveredLatestChapter: nil,
+        discoveredGroups: []
+    )
 }
 
 enum MangaCategory: String, CaseIterable, Codable, Identifiable, Hashable {
@@ -407,6 +485,8 @@ struct Manga: Identifiable, Codable, Hashable {
     let malId: Int?
     let anilistId: Int?
     let mangaDexId: String?
+    let kitsuId: String?
+    let mangaUpdatesId: Int?
     let title: String                      // Primary displayed title: strict 1. Russian -> 2. English -> 3. Original
     let displayTitleLanguage: DisplayTitleLanguage
     let russianTitle: String?              // Verified Russian title
@@ -446,6 +526,8 @@ struct Manga: Identifiable, Codable, Hashable {
         malId: Int? = nil,
         anilistId: Int? = nil,
         mangaDexId: String? = nil,
+        kitsuId: String? = nil,
+        mangaUpdatesId: Int? = nil,
         title: String,
         russianTitle: String? = nil,
         englishTitle: String? = nil,
@@ -508,6 +590,8 @@ struct Manga: Identifiable, Codable, Hashable {
         self.malId = malId ?? shikimoriId
         self.anilistId = anilistId
         self.mangaDexId = mangaDexId
+        self.kitsuId = kitsuId
+        self.mangaUpdatesId = mangaUpdatesId
         self.title = resolved.displayTitle
         self.displayTitleLanguage = resolved.displayLanguage
         self.russianTitle = resolved.russianTitle

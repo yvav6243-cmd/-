@@ -46,11 +46,14 @@ final class HomeViewModel {
         isLoading = true
         errorMessage = nil
 
+        let enabled = AppPreferences.shared.enabledProviders
+
         do {
             async let topRatedTask = mangaService.fetchDiscoverySection(
                 .topRated,
                 preferredSource: preferredSource,
                 language: language,
+                enabledProviders: enabled,
                 page: 1,
                 perPage: 12
             )
@@ -58,6 +61,7 @@ final class HomeViewModel {
                 .trendingManga,
                 preferredSource: preferredSource,
                 language: language,
+                enabledProviders: enabled,
                 page: 1,
                 perPage: 12
             )
@@ -65,6 +69,7 @@ final class HomeViewModel {
                 .popularManhwa,
                 preferredSource: preferredSource,
                 language: language,
+                enabledProviders: enabled,
                 page: 1,
                 perPage: 12
             )
@@ -72,6 +77,7 @@ final class HomeViewModel {
                 .popularManhua,
                 preferredSource: preferredSource,
                 language: language,
+                enabledProviders: enabled,
                 page: 1,
                 perPage: 10
             )
@@ -79,6 +85,7 @@ final class HomeViewModel {
                 .completedClassics,
                 preferredSource: preferredSource,
                 language: language,
+                enabledProviders: enabled,
                 page: 1,
                 perPage: 12
             )
@@ -86,6 +93,7 @@ final class HomeViewModel {
                 preferredGenres: favoriteGenres,
                 preferredSource: preferredSource,
                 language: language,
+                enabledProviders: enabled,
                 page: 1,
                 perPage: 10
             )
@@ -93,6 +101,7 @@ final class HomeViewModel {
                 .recentlyUpdated,
                 preferredSource: preferredSource,
                 language: language,
+                enabledProviders: enabled,
                 page: 1,
                 perPage: 12
             )

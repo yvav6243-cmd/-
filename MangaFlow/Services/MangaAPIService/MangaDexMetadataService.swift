@@ -508,9 +508,11 @@ struct MangaDexMangaDTO: Decodable {
             }
         }
 
-        // Cross-reference MAL & AniList IDs natively supplied by MangaDex `attributes.links`!
+        // Cross-reference MAL, AniList, Kitsu & MangaUpdates IDs natively supplied by MangaDex `attributes.links`!
         let parsedMalId = attributes.links?.values["mal"].flatMap(Int.init)
         let parsedAniListId = attributes.links?.values["al"].flatMap(Int.init)
+        let parsedKitsuId = attributes.links?.values["kt"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedMuId = attributes.links?.values["mu"].flatMap(Int.init)
 
         // Descriptions strictly obey 1. Russian -> 2. English -> 3. Original (never random third language)
         let ruDescription = HTMLSanitizer.clean(attributes.description?.russianValue)
@@ -608,6 +610,8 @@ struct MangaDexMangaDTO: Decodable {
             malId: parsedMalId ?? existingShikimoriId,
             anilistId: existingAniListId ?? parsedAniListId,
             mangaDexId: id,
+            kitsuId: (parsedKitsuId?.isEmpty == false) ? parsedKitsuId : nil,
+            mangaUpdatesId: parsedMuId,
             title: resolvedTitleSet.displayTitle,
             russianTitle: resolvedTitleSet.russianTitle,
             englishTitle: resolvedTitleSet.englishTitle,

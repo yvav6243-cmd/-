@@ -113,12 +113,23 @@ struct ProfileView: View {
                         }
                     }
 
-                    HStack {
-                        Text("Подключённые базы")
-                        Spacer()
-                        Text("Shikimori • MangaDex • AniList • MAL")
-                            .font(.mfMicro)
-                            .foregroundStyle(.secondary)
+                    ForEach(MetadataSourceKind.remoteProviders) { provider in
+                        Toggle(isOn: Binding(
+                            get: { prefs.isProviderEnabled(provider) },
+                            set: { newVal in
+                                Haptics.selection()
+                                prefs.setProvider(provider, enabled: newVal)
+                            }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(provider.shortBadgeName)
+                                    .font(.system(size: 14.5, weight: .medium))
+                                Text(provider.capabilitiesDescription)
+                                    .font(.mfMicro)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                        }
                     }
 
                     if !prefs.recentSearchQueries.isEmpty {
@@ -128,9 +139,9 @@ struct ProfileView: View {
                         }
                     }
                 } header: {
-                    Text("Язык контента и мульти-поиск")
+                    Text("Источники контента и мульти-поиск (\(prefs.enabledProviders.count) из \(MetadataSourceKind.remoteProviders.count))")
                 } footer: {
-                    Text("Поиск объединяет 4 источника метаданных с приоритетом русских названий, описаний и глав на русском языке. Английские главы автоматически не подставляются.")
+                    Text("Поиск и проверка доступности глав объединяют все включённые источники (Shikimori, MangaDex, AniList, MAL, Kitsu, MangaUpdates) и официальные платформы (MANGA Plus, WEBTOON, Tapas, Comikey, INKR, K MANGA). Сбой одного источника не влияет на работу остальных.")
                 }
 
                 Section("Оформление") {
@@ -182,6 +193,7 @@ struct ProfileView: View {
 
                     Toggle("Показывать счётчик страниц", isOn: $prefs.showPersistentPageCounter)
                     Toggle("Не выключать экран при чтении", isOn: $prefs.keepScreenAwakeWhileReading)
+                    Toggle("Предзагрузка следующей главы в фоне", isOn: $prefs.preloadNextChapterEnabled)
                     Toggle("Экономия трафика (сжатые страницы)", isOn: $prefs.useDataSaverImages)
                 }
 
@@ -210,8 +222,9 @@ struct ProfileView: View {
                     Button("Очистить кэш изображений") {
                         Haptics.notification(.success)
                         container.imageCache.clearAllCaches()
+                        container.readingService.clearPageMetadataCache()
                         refreshStorageUsage()
-                        statusBannerMessage = "Кэш изображений и сетевых ответов очищен."
+                        statusBannerMessage = "Кэш изображений, страниц и сетевых ответов очищен."
                     }
 
                     HStack {
@@ -232,9 +245,9 @@ struct ProfileView: View {
 
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("MangaFlow v1.2 (iOS 27 • RU)")
+                        Text("MangaFlow v1.4 (iOS 27 • RU)")
                             .font(.mfSubtitle)
-                        Text("Мульти-поиск по Shikimori, MangaDex v5, AniList и MyAnimeList (Jikan). Все данные библиотеки и прогресс хранятся локально в SwiftData без регистрации.")
+                        Text("Мульти-поиск и проверка доступности по 6 источникам: Shikimori, MangaDex v5, AniList, MyAnimeList (Jikan), Kitsu и MangaUpdates + официальные платформы. Все данные и прогресс хранятся локально в SwiftData.")
                             .font(.mfMicro)
                             .foregroundStyle(.secondary)
                     }

@@ -22,7 +22,9 @@ final class MangaDetailViewModel {
     var chapterAvailability: ChapterFeedAvailability? = nil
     var chapterSummary: ChapterFeedSummary? = nil
     var chapterMetadata: ChapterFeedMetadata? = nil
+    var multiSourceReport: MultiSourceAvailabilityReport? = nil
     var chapterErrorMessage: String? = nil
+    var enabledProviders: Set<MetadataSourceKind>
 
     private let mangaService: CompositeMangaService
     private let readingService: ReadingCoordinatorService
@@ -34,6 +36,7 @@ final class MangaDetailViewModel {
         savedPreferenceKey: String? = nil,
         savedPreferenceName: String? = nil,
         savedChapterOverrides: [String: String] = [:],
+        enabledProviders: Set<MetadataSourceKind> = Set(MetadataSourceKind.remoteProviders),
         mangaService: CompositeMangaService,
         readingService: ReadingCoordinatorService
     ) {
@@ -42,6 +45,7 @@ final class MangaDetailViewModel {
         self.preferredTeamKey = savedPreferenceKey
         self.preferredTeamName = savedPreferenceName
         self.perChapterOverrides = savedChapterOverrides
+        self.enabledProviders = enabledProviders
         self.mangaService = mangaService
         self.readingService = readingService
     }
@@ -137,7 +141,7 @@ final class MangaDetailViewModel {
         isRefreshingChapters = forceRefresh
         chapterErrorMessage = nil
 
-        if let detailed = try? await mangaService.fetchMangaDetails(manga) {
+        if let detailed = try? await mangaService.fetchMangaDetails(manga, enabledProviders: enabledProviders) {
             self.manga = detailed
         }
         isLoadingMetadata = false
@@ -185,6 +189,7 @@ final class MangaDetailViewModel {
                 for: manga,
                 preferredLanguage: selectedLanguage,
                 forceRefresh: forceRefresh,
+                enabledProviders: enabledProviders,
                 onProgress: { [weak self] loaded, total in
                     Task { @MainActor [weak self] in
                         self?.loadedReleaseCount = loaded
@@ -194,11 +199,13 @@ final class MangaDetailViewModel {
             )
             self.chapterAvailability = result.availability
             self.chapterMetadata = result.metadata
+            self.multiSourceReport = result.multiSourceReport
             self.chapterSummary = readingService.buildFeedSummary(
                 for: manga,
                 language: selectedLanguage,
                 availability: result.availability,
-                metadata: result.metadata
+                metadata: result.metadata,
+                multiSourceReport: result.multiSourceReport
             )
             resolvedDexId = result.resolvedMangaDexId ?? manga.mangaDexId
         } catch {

@@ -64,6 +64,7 @@ final class DiscoverViewModel {
             let response = try await mangaService.searchManga(
                 filters: filters,
                 preferredSource: preferredSource,
+                enabledProviders: AppPreferences.shared.enabledProviders,
                 page: nextPage,
                 perPage: 24
             )
@@ -91,6 +92,7 @@ final class DiscoverViewModel {
             let response = try await mangaService.searchManga(
                 filters: filters,
                 preferredSource: preferredSource,
+                enabledProviders: AppPreferences.shared.enabledProviders,
                 page: 1,
                 perPage: 24
             )

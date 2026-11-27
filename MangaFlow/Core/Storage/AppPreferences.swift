@@ -80,6 +80,35 @@ final class AppPreferences {
         didSet { defaults.set(recentSearchQueries, forKey: Keys.recentSearchQueries) }
     }
 
+    var enabledProviderRawValues: [String] {
+        didSet { defaults.set(enabledProviderRawValues, forKey: Keys.enabledProviders) }
+    }
+
+    var preloadNextChapterEnabled: Bool {
+        didSet { defaults.set(preloadNextChapterEnabled, forKey: Keys.preloadNextChapter) }
+    }
+
+    var enabledProviders: Set<MetadataSourceKind> {
+        let mapped = Set(enabledProviderRawValues.compactMap(MetadataSourceKind.init(rawValue:)))
+        return mapped.isEmpty ? Set(MetadataSourceKind.remoteProviders) : mapped
+    }
+
+    func isProviderEnabled(_ provider: MetadataSourceKind) -> Bool {
+        enabledProviders.contains(provider)
+    }
+
+    func setProvider(_ provider: MetadataSourceKind, enabled: Bool) {
+        var current = enabledProviders
+        if enabled {
+            current.insert(provider)
+        } else if current.count > 1 {
+            current.remove(provider)
+        }
+        enabledProviderRawValues = MetadataSourceKind.remoteProviders
+            .filter { current.contains($0) }
+            .map(\.rawValue)
+    }
+
     func recordSearchQuery(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2 else { return }
@@ -116,6 +145,8 @@ final class AppPreferences {
         static let weeklyChapterGoal = "mf.stats.weeklyChapterGoal"
         static let verticalPageSpacing = "mf.reader.verticalSpacing"
         static let recentSearchQueries = "mf.discover.recentSearches"
+        static let enabledProviders = "mf.providers.enabled.v14"
+        static let preloadNextChapter = "mf.reader.preloadNextChapter"
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -140,6 +171,11 @@ final class AppPreferences {
         self.weeklyChapterGoal = goal > 0 ? goal : 15
         self.verticalPageSpacing = defaults.object(forKey: Keys.verticalPageSpacing) as? Double ?? 0
         self.recentSearchQueries = defaults.stringArray(forKey: Keys.recentSearchQueries) ?? []
+        let storedProviders = defaults.stringArray(forKey: Keys.enabledProviders) ?? []
+        self.enabledProviderRawValues = storedProviders.isEmpty
+            ? MetadataSourceKind.remoteProviders.map(\.rawValue)
+            : storedProviders
+        self.preloadNextChapterEnabled = defaults.object(forKey: Keys.preloadNextChapter) as? Bool ?? true
     }
 
     func resetToDefaults() {
@@ -160,5 +196,7 @@ final class AppPreferences {
         preferredMetadataSource = .shikimori
         weeklyChapterGoal = 15
         verticalPageSpacing = 0
+        enabledProviderRawValues = MetadataSourceKind.remoteProviders.map(\.rawValue)
+        preloadNextChapterEnabled = true
     }
 }

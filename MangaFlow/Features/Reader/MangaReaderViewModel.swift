@@ -26,6 +26,8 @@ final class MangaReaderViewModel {
     private let readingService: ReadingCoordinatorService
     private let imageCache: ImageCacheService
     private let useDataSaver: Bool
+    private let allowNextChapterPreload: Bool
+    private var preloadedNextChapterId: String? = nil
 
     // Session analytics tracking
     private var sessionStartedAt: Date = Date()
@@ -46,6 +48,7 @@ final class MangaReaderViewModel {
         self.readingService = readingService
         self.imageCache = imageCache
         self.useDataSaver = preferences.useDataSaverImages
+        self.allowNextChapterPreload = preferences.preloadNextChapterEnabled
 
         // Respect per-manga saved preference, or category recommendation for manhwa/manhua, or global default
         if let savedMode = savedManga?.preferredReadingModeRaw.flatMap(ReadingMode.init(rawValue:)) {
@@ -85,12 +88,27 @@ final class MangaReaderViewModel {
     }
 
     func loadCurrentChapterPages(targetStartPage: Int? = nil) async {
-        isLoading = true
         errorMessage = nil
-        pages = []
         sessionStartedAt = Date()
         visitedPageIndices.removeAll()
         didMarkChapterCompletedInSession = false
+        preloadedNextChapterId = nil
+
+        // Instant zero-spinner path when chapter page metadata is already cached or preloaded
+        if let cached = readingService.cachedChapterPages(for: currentChapter, useDataSaver: useDataSaver) {
+            self.pages = cached
+            let requested = targetStartPage ?? currentPageIndex
+            let clamped = cached.isEmpty ? 0 : min(max(0, requested), cached.count - 1)
+            self.currentPageIndex = clamped
+            self.visitedPageIndices.insert(clamped)
+            self.isLoading = false
+            prefetchUpcomingPages(around: clamped)
+            preloadNextChapterIfAppropriate(currentIndex: clamped)
+            return
+        }
+
+        isLoading = true
+        pages = []
 
         do {
             let loaded = try await readingService.loadChapterPages(
@@ -103,6 +121,7 @@ final class MangaReaderViewModel {
             self.currentPageIndex = clamped
             self.visitedPageIndices.insert(clamped)
             prefetchUpcomingPages(around: clamped)
+            preloadNextChapterIfAppropriate(currentIndex: clamped)
         } catch {
             self.errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
@@ -116,11 +135,13 @@ final class MangaReaderViewModel {
         currentPageIndex = clamped
         visitedPageIndices.insert(clamped)
         prefetchUpcomingPages(around: clamped)
+        preloadNextChapterIfAppropriate(currentIndex: clamped)
         persistProgress(modelContext: modelContext)
     }
 
     func switchToChapter(_ chapter: Chapter, startAtPage: Int = 0, modelContext: ModelContext) async {
         flushReadingSession(modelContext: modelContext)
+        imageCache.cancelAllPrefetches()
         currentChapter = chapter
         currentPageIndex = startAtPage
         await loadCurrentChapterPages(targetStartPage: startAtPage)
@@ -199,6 +220,7 @@ final class MangaReaderViewModel {
     }
 
     func flushReadingSession(modelContext: ModelContext) {
+        imageCache.cancelAllPrefetches()
         let uniquePages = visitedPageIndices.count
         let elapsed = Int(Date().timeIntervalSince(sessionStartedAt))
         guard uniquePages > 0, elapsed >= 3 else { return }
@@ -227,10 +249,43 @@ final class MangaReaderViewModel {
 
     private func prefetchUpcomingPages(around index: Int) {
         guard !pages.isEmpty else { return }
-        let upper = min(pages.count - 1, index + 3)
-        guard index + 1 <= upper else { return }
-        let urls = pages[(index + 1)...upper].compactMap { $0.remoteURL ?? $0.localFileURL }
-        imageCache.prefetch(urls: urls)
+
+        // Prioritize the current + next 2 pages immediately; load pages +3...+6 progressively in background,
+        // and automatically cancel obsolete prefetch requests outside the reading window.
+        let priorityUpper = min(pages.count - 1, index + 2)
+        let priorityURLs: [URL] = (index <= priorityUpper)
+            ? pages[index...priorityUpper].compactMap { $0.localFileURL ?? $0.remoteURL }
+            : []
+
+        let bgStart = priorityUpper + 1
+        let bgUpper = min(pages.count - 1, index + 6)
+        let backgroundURLs: [URL] = (bgStart <= bgUpper)
+            ? pages[bgStart...bgUpper].compactMap { $0.localFileURL ?? $0.remoteURL }
+            : []
+
+        imageCache.updatePrefetchWindow(priorityURLs: priorityURLs, backgroundURLs: backgroundURLs)
+    }
+
+    private func preloadNextChapterIfAppropriate(currentIndex: Int) {
+        guard allowNextChapterPreload,
+              !pages.isEmpty,
+              let next = nextChapter,
+              next.isDirectlyReadableInApp,
+              preloadedNextChapterId != next.id else {
+            return
+        }
+
+        let remainingPages = (pages.count - 1) - currentIndex
+        let progressRatio = Double(currentIndex + 1) / Double(max(1, pages.count))
+        guard remainingPages <= 4 || progressRatio >= 0.60 else { return }
+
+        preloadedNextChapterId = next.id
+        let service = readingService
+        let cache = imageCache
+        let saver = useDataSaver
+        Task.detached(priority: .utility) {
+            await service.warmChapter(next, useDataSaver: saver, imageCache: cache, prefetchFirstPages: 2)
+        }
     }
 
     private func fetchOrCreateSavedManga(modelContext: ModelContext) -> SavedManga? {

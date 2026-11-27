@@ -300,7 +300,7 @@ struct HomeView: View {
         if activeCount > 0 {
             return "Читаете: \(activeCount) • Прочитано глав: \(totalCh)"
         }
-        return "4 источника каталога • приоритет русского перевода"
+        return "6 источников каталога • приоритет русского перевода"
     }
 
     private var continueReadingSection: some View {
@@ -483,7 +483,8 @@ struct HomeView: View {
         do {
             let feedResult = try await container.readingService.loadChapterFeed(
                 for: domainManga,
-                preferredLanguage: container.preferences.contentLanguage
+                preferredLanguage: container.preferences.contentLanguage,
+                enabledProviders: container.preferences.enabledProviders
             )
             let availability = feedResult.availability
             let resolvedDexId = feedResult.resolvedMangaDexId

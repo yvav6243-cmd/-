@@ -542,7 +542,7 @@ struct MangaDexChapterFeedDTO: Decodable {
             let sourceKind: ChapterContentSource
             if extURL != nil && (attributes.pages ?? 0) == 0 {
                 delivery = .externalOfficialURL
-                sourceKind = .externalOfficial
+                sourceKind = ChapterContentSource.from(externalURL: extURL)
             } else {
                 delivery = .hostedPages
                 sourceKind = .mangaDex

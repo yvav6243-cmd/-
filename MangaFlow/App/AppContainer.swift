@@ -54,13 +54,13 @@ final class AppContainer {
     var activeReaderContext: ReaderLaunchContext? = nil
 
     init(
-        preferences: AppPreferences = .shared,
+        preferences: AppPreferences? = nil,
         mangaService: CompositeMangaService = CompositeMangaService(),
         readingService: ReadingCoordinatorService = ReadingCoordinatorService(),
         imageCache: ImageCacheService = .shared,
         localStore: LocalChapterStore = .shared
     ) {
-        self.preferences = preferences
+        self.preferences = preferences ?? .shared
         self.mangaService = mangaService
         self.readingService = readingService
         self.imageCache = imageCache

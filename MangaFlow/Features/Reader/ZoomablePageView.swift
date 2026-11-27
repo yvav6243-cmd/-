@@ -18,6 +18,25 @@ struct ZoomablePageView: View {
     @State private var offset: CGSize = .zero
     @State private var baseOffset: CGSize = .zero
 
+    init(
+        page: ChapterPage,
+        fitMode: ReaderFitMode,
+        foregroundColor: Color,
+        isPagedMode: Bool,
+        onSingleTapLocation: ((CGPoint, CGSize) -> Void)? = nil
+    ) {
+        self.page = page
+        self.fitMode = fitMode
+        self.foregroundColor = foregroundColor
+        self.isPagedMode = isPagedMode
+        self.onSingleTapLocation = onSingleTapLocation
+        if let url = page.localFileURL ?? page.remoteURL,
+           let cached = ImageCacheService.shared.cachedMemoryImage(for: url) {
+            _loadedImage = State(initialValue: cached)
+            _isLoading = State(initialValue: false)
+        }
+    }
+
     private var effectiveURL: URL? {
         page.localFileURL ?? page.remoteURL
     }
