@@ -481,10 +481,16 @@ struct Manga: Identifiable, Codable, Hashable {
             TitleLocalizationEngine.isVerifiedRussianText(title) ? title : nil
         ]
 
+        let cleanRomajiNorm = romajiTitle.map(RussianCatalogLocalization.normalizeForMatching)
+        let titleMatchesRomaji = cleanRomajiNorm != nil
+            && RussianCatalogLocalization.normalizeForMatching(title) == cleanRomajiNorm
+        let origMatchesRomaji = cleanRomajiNorm != nil
+            && originalTitle.map(RussianCatalogLocalization.normalizeForMatching) == cleanRomajiNorm
+
         let inferredEnCandidates: [String?] = [
             englishTitle,
-            TitleLocalizationEngine.isVerifiedEnglishTitle(title, romajiReference: romajiTitle) ? title : nil,
-            TitleLocalizationEngine.isVerifiedEnglishTitle(originalTitle, romajiReference: romajiTitle) ? originalTitle : nil
+            (!titleMatchesRomaji && TitleLocalizationEngine.isVerifiedEnglishTitle(title, romajiReference: romajiTitle)) ? title : nil,
+            (!origMatchesRomaji && TitleLocalizationEngine.isVerifiedEnglishTitle(originalTitle, romajiReference: romajiTitle)) ? originalTitle : nil
         ]
 
         let resolved = TitleLocalizationEngine.resolveTitle(

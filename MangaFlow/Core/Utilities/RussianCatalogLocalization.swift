@@ -320,7 +320,7 @@ enum TitleLocalizationEngine {
         }
 
         // Normalize common Hepburn / Korean / Pinyin transliteration variants
-        var norm = latinized
+        let norm = latinized
             .replacingOccurrences(of: "ou", with: "o")
             .replacingOccurrences(of: "oo", with: "u")
             .replacingOccurrences(of: "uu", with: "u")

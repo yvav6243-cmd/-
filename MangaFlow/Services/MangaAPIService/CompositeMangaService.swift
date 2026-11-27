@@ -198,8 +198,9 @@ final class CompositeMangaService {
                 .uniqued()
 
             if let topCanonical = canonicalTerms.first {
-                var expandedFilters = filters
-                expandedFilters.query = topCanonical
+                var draftFilters = filters
+                draftFilters.query = topCanonical
+                let expandedFilters = draftFilters
 
                 async let extraDexTask = try? await mangaDexService.searchManga(filters: expandedFilters, page: 1, perPage: 12)
                 async let extraAniTask = try? await aniListService.searchManga(filters: expandedFilters, page: 1, perPage: 8)
@@ -218,8 +219,9 @@ final class CompositeMangaService {
                 .uniqued()
 
             if let topCanonical = canonicalTerms.first {
-                var expandedFilters = filters
-                expandedFilters.query = topCanonical
+                var draftFilters = filters
+                draftFilters.query = topCanonical
+                let expandedFilters = draftFilters
 
                 async let extraShikiTask = try? await shikimoriService.searchManga(filters: expandedFilters, page: 1, perPage: 10)
                 async let extraJikanTask = try? await jikanService.searchManga(filters: expandedFilters, page: 1, perPage: 8)
@@ -269,17 +271,18 @@ final class CompositeMangaService {
     func fetchMangaDetails(_ manga: Manga) async throws -> Manga {
         if manga.source == .local { return manga }
 
+        let initial = manga
         var working = manga
 
-        async let dexDetailTask: Manga? = working.mangaDexId != nil
-            ? (try? await mangaDexService.fetchMangaDetails(working))
+        async let dexDetailTask: Manga? = initial.mangaDexId != nil
+            ? (try? await mangaDexService.fetchMangaDetails(initial))
             : nil
-        async let aniDetailTask: Manga? = working.anilistId != nil
-            ? (try? await aniListService.fetchMangaDetails(working))
+        async let aniDetailTask: Manga? = initial.anilistId != nil
+            ? (try? await aniListService.fetchMangaDetails(initial))
             : nil
-        async let shikiDetailTask: Manga? = try? await shikimoriService.fetchMangaDetails(working)
-        async let jikanDetailTask: Manga? = (working.malId ?? working.shikimoriId) != nil
-            ? (try? await jikanService.fetchMangaDetails(working))
+        async let shikiDetailTask: Manga? = try? await shikimoriService.fetchMangaDetails(initial)
+        async let jikanDetailTask: Manga? = (initial.malId ?? initial.shikimoriId) != nil
+            ? (try? await jikanService.fetchMangaDetails(initial))
             : nil
 
         let (dexDetailed, aniDetailed, shikiDetailed, jikanDetailed) = await (
