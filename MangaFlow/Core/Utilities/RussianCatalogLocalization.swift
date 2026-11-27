@@ -672,9 +672,9 @@ enum TitleMatchingHelper {
     /// Sequel / spin-off / format markers that prevent accidental cross-merging of distinct works.
     private static let distinctEditionMarkers: [String] = [
         "ragnarok", "shippuden", "next generations", "gaiden", "side story", "sidestory",
-        "anthology", "doujinshi", "novel", "book version", "spin-off", "spinoff", "arise",
+        "anthology", "doujinshi", "novel", "book version", "spin off", "spinoff", "arise",
         "urek mazino", "zero", "afterword", "part 2", "season 2", "2nd season", "ii", "iii",
-        "dj -", " dj "
+        "dj"
     ]
 
     /// Produces deduplicated search terms for cross-provider lookup, including subtitle- and
@@ -748,13 +748,23 @@ enum TitleMatchingHelper {
     }
 
     /// True when one title carries a sequel/spin-off/novel/doujinshi marker absent from the other.
+    /// Punctuation such as parentheses, brackets, colons, and hyphens are normalized to spaces so
+    /// markers like "(Novel)", "[Doujinshi]", "dj - Blind", and ": Ragnarok" are always caught.
     static func hasDistinctEditionMismatch(_ a: String, _ b: String) -> Bool {
-        let la = " " + a.lowercased() + " "
-        let lb = " " + b.lowercased() + " "
+        func spacedWords(_ raw: String) -> String {
+            let tokens = raw
+                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }
+            return " " + tokens.joined(separator: " ") + " "
+        }
+
+        let la = spacedWords(a)
+        let lb = spacedWords(b)
         for marker in distinctEditionMarkers {
-            let token = marker.contains(" ") ? marker : " \(marker) "
-            let aHas = la.contains(token) || la.hasSuffix(" \(marker)")
-            let bHas = lb.contains(token) || lb.hasSuffix(" \(marker)")
+            let token = " \(marker) "
+            let aHas = la.contains(token)
+            let bHas = lb.contains(token)
             if aHas != bHas {
                 return true
             }

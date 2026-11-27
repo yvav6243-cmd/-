@@ -125,12 +125,13 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
     }
 
     func fetchData(from url: URL, useCache: Bool = true) async throws -> Data {
-        var request = URLRequest(
+        var mutableRequest = URLRequest(
             url: url,
             cachePolicy: useCache ? .returnCacheDataElseLoad : .reloadIgnoringLocalCacheData,
             timeoutInterval: 22
         )
-        request.setValue("MangaFlow/1.4 (iOS; Native SwiftUI Reader)", forHTTPHeaderField: "User-Agent")
+        mutableRequest.setValue("MangaFlow/1.4 (iOS; Native SwiftUI Reader)", forHTTPHeaderField: "User-Agent")
+        let request = mutableRequest
 
         let dedupKey = "IMG|\(useCache)|\(url.absoluteString)"
         return try await deduplicator.run(key: dedupKey) { [imageSession, urlCache] in

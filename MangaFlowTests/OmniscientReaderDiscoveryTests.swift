@@ -6,21 +6,27 @@ private final class DiscoveryMockHTTPClient: HTTPClientProtocol, @unchecked Send
     var routes: [(match: (Endpoint) -> Bool, data: Data)] = []
     var urlData: [String: Data] = [:]
 
-    func send<T: Decodable>(_ endpoint: Endpoint, decoder: JSONDecoder) async throws -> T {
+    private func lookupRouteData(for endpoint: Endpoint) -> Data? {
         lock.lock()
-        let matched = routes.first(where: { $0.match(endpoint) })
-        lock.unlock()
-        guard let data = matched?.data else {
+        defer { lock.unlock() }
+        return routes.first(where: { $0.match(endpoint) })?.data
+    }
+
+    private func lookupURLData(for url: URL) -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        return urlData.first(where: { url.absoluteString.contains($0.key) })?.value
+    }
+
+    func send<T: Decodable>(_ endpoint: Endpoint, decoder: JSONDecoder) async throws -> T {
+        guard let data = lookupRouteData(for: endpoint) else {
             throw NetworkError.emptyResponse
         }
         return try decoder.decode(T.self, from: data)
     }
 
     func fetchData(from url: URL, useCache: Bool) async throws -> Data {
-        lock.lock()
-        let hit = urlData.first(where: { url.absoluteString.contains($0.key) })?.value
-        lock.unlock()
-        guard let hit else {
+        guard let hit = lookupURLData(for: url) else {
             throw NetworkError.emptyResponse
         }
         return hit
