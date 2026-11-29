@@ -184,12 +184,14 @@ actor ImageDownloadCoordinator {
         guard prefetchTasks[key] == nil, inFlightTasks[key] == nil else { return }
 
         let task = Task.detached(priority: priority) { [weak self] in
+            var acquiredSlot = false
             if priority == .utility || priority == .background {
-                await self?.acquireBackgroundSlot()
+                acquiredSlot = await self?.acquireBackgroundSlot() ?? false
             }
             defer {
+                let shouldRelease = acquiredSlot
                 Task { [weak self] in
-                    if priority == .utility || priority == .background {
+                    if shouldRelease {
                         await self?.releaseBackgroundSlot()
                     }
                     await self?.removePrefetchEntry(key: key)
@@ -225,13 +227,15 @@ actor ImageDownloadCoordinator {
         prefetchTasks[key] = nil
     }
 
-    private func acquireBackgroundSlot() async {
+    private func acquireBackgroundSlot() async -> Bool {
         while activeBackgroundCount >= maxConcurrentBackgroundPrefetches && !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 40_000_000)
         }
         if !Task.isCancelled {
             activeBackgroundCount += 1
+            return true
         }
+        return false
     }
 
     private func releaseBackgroundSlot() {
@@ -405,39 +409,50 @@ final class ImageCacheService: @unchecked Sendable {
         return total
     }
 
-    func metricsSnapshot() async -> ImageCacheMetrics {
-        let disk = await diskStore.usageStats()
-        let cancelled = await coordinator.cancelledPrefetchCount
+    private func counterSnapshot() -> (memoryHits: Int, diskHits: Int, networkFetches: Int) {
         statsLock.lock()
-        let snapshot = ImageCacheMetrics(
-            memoryHits: memoryHits,
-            diskHits: diskHits,
-            networkFetches: networkFetches,
-            cancelledPrefetches: cancelled,
-            diskBytes: disk.bytes,
-            diskFileCount: disk.fileCount
-        )
-        statsLock.unlock()
-        return snapshot
+        defer { statsLock.unlock() }
+        return (memoryHits, diskHits, networkFetches)
     }
 
-    func clearAllCaches() {
-        cancelAllPrefetches()
-        memoryCache.removeAllObjects()
-        Task.detached(priority: .utility) { [diskStore] in
-            await diskStore.clearAll()
-        }
-        // Also clear immediately so UI storage indicator updates synchronously
-        let fm = FileManager.default
-        try? fm.removeItem(at: diskDirectory)
-        try? fm.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
-        HTTPClient.shared.clearNetworkCache()
-
+    private func resetCounters() {
         statsLock.lock()
         memoryHits = 0
         diskHits = 0
         networkFetches = 0
         statsLock.unlock()
+    }
+
+    func metricsSnapshot() async -> ImageCacheMetrics {
+        let disk = await diskStore.usageStats()
+        let cancelled = await coordinator.cancelledPrefetchCount
+        let counters = counterSnapshot()
+        return ImageCacheMetrics(
+            memoryHits: counters.memoryHits,
+            diskHits: counters.diskHits,
+            networkFetches: counters.networkFetches,
+            cancelledPrefetches: cancelled,
+            diskBytes: disk.bytes,
+            diskFileCount: disk.fileCount
+        )
+    }
+
+    func clearAllCaches() {
+        cancelAllPrefetches()
+        memoryCache.removeAllObjects()
+        HTTPClient.shared.clearNetworkCache()
+        resetCounters()
+        Task.detached(priority: .userInitiated) { [diskStore] in
+            await diskStore.clearAll()
+        }
+    }
+
+    func clearAllCachesAsync() async {
+        await coordinator.cancelAllPrefetches()
+        memoryCache.removeAllObjects()
+        await diskStore.clearAll()
+        HTTPClient.shared.clearNetworkCache()
+        resetCounters()
     }
 
     func cacheKey(for url: URL) -> String {

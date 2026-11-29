@@ -51,12 +51,15 @@ struct CachedAsyncImage<Placeholder: View>: View {
         .task(id: "\(url?.absoluteString ?? "nil")-\(reloadToken.uuidString)") {
             guard let url else {
                 loadedImage = nil
+                didFail = false
                 return
             }
             if let mem = ImageCacheService.shared.cachedMemoryImage(for: url) {
                 loadedImage = mem
+                didFail = false
                 return
             }
+            loadedImage = nil
             didFail = false
             do {
                 let image = try await ImageCacheService.shared.image(for: url)

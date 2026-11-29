@@ -51,7 +51,7 @@ struct Endpoint {
         var request = URLRequest(url: url, cachePolicy: cachePolicy, timeoutInterval: timeout)
         request.httpMethod = method.rawValue
         request.httpBody = body
-        request.setValue("MangaFlow/1.0 (iOS; Native SwiftUI Reader)", forHTTPHeaderField: "User-Agent")
+        request.setValue("MangaFlow/1.5 (iOS; Native SwiftUI Reader)", forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         for (header, value) in headers {
             request.setValue(value, forHTTPHeaderField: header)

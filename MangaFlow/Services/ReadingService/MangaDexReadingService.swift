@@ -78,7 +78,7 @@ final class MangaDexReadingService {
                     URLQueryItem(name: "contentRating[]", value: "safe"),
                     URLQueryItem(name: "contentRating[]", value: "suggestive"),
                     URLQueryItem(name: "contentRating[]", value: "erotica"),
-                    URLQueryItem(name: "order[followedCount]", value: "desc")
+                    URLQueryItem(name: "order[relevance]", value: "desc")
                 ],
                 cachePolicy: cachePolicy
             )
@@ -263,9 +263,10 @@ final class MangaDexReadingService {
 
         let allItems = orderedIds.compactMap { collectedById[$0] }
 
-        // Strict verification: retain only chapters matching the requested language code
-        let strictlyFiltered = allItems.filter {
-            $0.languageCode.lowercased() == languageCode.lowercased()
+        // Strict verification: retain only valid chapters matching the requested language code.
+        // Preserves valid chapters even when optional title, volume, or scanlation_group metadata is missing.
+        let strictlyFiltered = allItems.filter { chapter in
+            Self.validateChapter(chapter, expectedLanguageCode: languageCode)
         }
 
         return MangaDexChapterFetchResult(
@@ -275,6 +276,28 @@ final class MangaDexReadingService {
             failedPageCount: failedPageCount,
             isTruncatedByProviderLimit: isTruncatedByProviderLimit
         )
+    }
+
+    /// Validates retrieved chapter integrity without discarding valid chapters missing optional fields.
+    static func validateChapter(_ chapter: Chapter, expectedLanguageCode: String) -> Bool {
+        guard !chapter.id.isEmpty,
+              !chapter.providerId.isEmpty,
+              !chapter.mangaId.isEmpty,
+              chapter.languageCode.lowercased() == expectedLanguageCode.lowercased() else {
+            return false
+        }
+        switch chapter.deliveryKind {
+        case .localFiles:
+            return true
+        case .externalOfficialURL:
+            return chapter.externalURL != nil
+        case .hostedPages:
+            // Reject 0-page dead/unavailable placeholders without external URLs, while accepting nil pageCount
+            if let count = chapter.pageCount, count == 0 {
+                return false
+            }
+            return true
+        }
     }
 
     /// Lightweight diagnostic check used ONLY when the open feed returns 0 chapters:
@@ -315,11 +338,11 @@ final class MangaDexReadingService {
         return single.data.attributes.availableTranslatedLanguages ?? []
     }
 
-    /// Lightweight single-request diagnostic check used ONLY when the requested language has 0 open chapters:
-    /// inspects actual open chapters across all languages so stale DMCA-emptied language codes are excluded
-    /// and the UI displays accurate per-language chapter counts (e.g. EN: 4, PT-BR: 44, PL: 26, FR: 7).
+    /// Lightweight diagnostic check used ONLY when the requested language has 0 open chapters:
+    /// inspects actual open chapters across all languages (sampling both ascending and descending ends on >500 feeds)
+    /// so stale DMCA-emptied language codes are excluded and per-language counts remain accurate.
     func fetchOpenChapterCountsByLanguage(mangaDexId: String) async -> [String: Int] {
-        let endpoint = Endpoint(
+        let ascEndpoint = Endpoint(
             host: "api.mangadex.org",
             path: "/manga/\(mangaDexId)/feed",
             queryItems: [
@@ -331,15 +354,44 @@ final class MangaDexReadingService {
                 URLQueryItem(name: "contentRating[]", value: "pornographic")
             ]
         )
-        guard let feed: MangaDexChapterFeedDTO = try? await httpClient.send(endpoint, decoder: JSONDecoder()) else {
+        guard let firstFeed: MangaDexChapterFeedDTO = try? await httpClient.send(ascEndpoint, decoder: JSONDecoder()) else {
             return [:]
         }
+        var seenIds: Set<String> = []
         var counts: [String: Int] = [:]
-        for item in feed.data {
-            if let lang = item.attributes.translatedLanguage?.lowercased(), !lang.isEmpty {
+
+        func tally(_ items: [MangaDexChapterFeedDTO.ChapterItemDTO]) {
+            for item in items where seenIds.insert(item.id).inserted {
+                let hasContent = (item.attributes.pages ?? 1) > 0 || item.attributes.externalUrl != nil
+                guard hasContent, let lang = item.attributes.translatedLanguage?.lowercased(), !lang.isEmpty else {
+                    continue
+                }
                 counts[lang, default: 0] += 1
             }
         }
+
+        tally(firstFeed.data)
+
+        // For large multi-language catalogs (> 500 total open releases), also inspect the newest 500 releases
+        if (firstFeed.total ?? 0) > 500 {
+            let descEndpoint = Endpoint(
+                host: "api.mangadex.org",
+                path: "/manga/\(mangaDexId)/feed",
+                queryItems: [
+                    URLQueryItem(name: "limit", value: "500"),
+                    URLQueryItem(name: "offset", value: "0"),
+                    URLQueryItem(name: "order[publishAt]", value: "desc"),
+                    URLQueryItem(name: "contentRating[]", value: "safe"),
+                    URLQueryItem(name: "contentRating[]", value: "suggestive"),
+                    URLQueryItem(name: "contentRating[]", value: "erotica"),
+                    URLQueryItem(name: "contentRating[]", value: "pornographic")
+                ]
+            )
+            if let descFeed: MangaDexChapterFeedDTO = try? await httpClient.send(descEndpoint, decoder: JSONDecoder()) {
+                tally(descFeed.data)
+            }
+        }
+
         return counts
     }
 
@@ -380,11 +432,21 @@ final class MangaDexReadingService {
         guard score > 0 else { return 0 }
 
         let langs = candidate.attributes.availableTranslatedLanguages ?? []
+        if !langs.isEmpty {
+            score += 40
+        }
         if langs.contains(where: { $0.lowercased() == preferredLanguage.rawValue.lowercased() }) {
             score += 80
         }
 
-        // Mild popularity rank tie-breaker (results are ordered by followedCount desc)
+        // Strongly deprioritize "(Book Version)" / "(Novel)" print-mirror entries when the main comic edition exists
+        let candTitleLow = (candidateDomain.englishTitle ?? candidateDomain.title).lowercased()
+        let targetTitleLow = (target.englishTitle ?? target.title).lowercased()
+        if candTitleLow.contains("book version") && !targetTitleLow.contains("book version") {
+            score = max(0, score - 220)
+        }
+
+        // Mild relevance rank tie-breaker (results are ordered by relevance desc)
         score += max(0, 15 - rankIndex)
         return score
     }

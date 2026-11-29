@@ -105,11 +105,16 @@ final class LocalChapterStore {
         imageURLs: [URL]
     ) throws -> Chapter {
         var collectedImageURLs: [URL] = []
+        var activeScopedRoots: [URL] = []
+        defer {
+            for scoped in activeScopedRoots {
+                scoped.stopAccessingSecurityScopedResource()
+            }
+        }
 
         for url in imageURLs {
-            let accessing = url.startAccessingSecurityScopedResource()
-            defer {
-                if accessing { url.stopAccessingSecurityScopedResource() }
+            if url.startAccessingSecurityScopedResource() {
+                activeScopedRoots.append(url)
             }
 
             var isDir: ObjCBool = false
@@ -140,10 +145,6 @@ final class LocalChapterStore {
 
         var savedFileNames: [String] = []
         for (index, sourceURL) in collectedImageURLs.enumerated() {
-            let accessing = sourceURL.startAccessingSecurityScopedResource()
-            defer {
-                if accessing { sourceURL.stopAccessingSecurityScopedResource() }
-            }
             let ext = sourceURL.pathExtension.isEmpty ? "jpg" : sourceURL.pathExtension.lowercased()
             let targetName = String(format: "page_%04d.%@", index + 1, ext)
             let targetURL = chapterFolder.appendingPathComponent(targetName)
@@ -153,7 +154,7 @@ final class LocalChapterStore {
         }
 
         let cleanNumber = chapterNumberText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let numeric = Double(cleanNumber)
+        let numeric = Double(cleanNumber.replacingOccurrences(of: ",", with: "."))
         let descriptor = LocalChapterDescriptor(
             id: chapterId,
             mangaId: mangaId,

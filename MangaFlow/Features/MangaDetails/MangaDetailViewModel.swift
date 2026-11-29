@@ -29,6 +29,7 @@ final class MangaDetailViewModel {
     private let mangaService: CompositeMangaService
     private let readingService: ReadingCoordinatorService
     private var hasLoadedOnce = false
+    private var chapterLoadGeneration: Int = 0
 
     init(
         manga: Manga,
@@ -141,7 +142,11 @@ final class MangaDetailViewModel {
         isRefreshingChapters = forceRefresh
         chapterErrorMessage = nil
 
-        if let detailed = try? await mangaService.fetchMangaDetails(manga, enabledProviders: enabledProviders) {
+        if let detailed = try? await mangaService.fetchMangaDetails(
+            manga,
+            enabledProviders: enabledProviders,
+            forceRefresh: forceRefresh
+        ) {
             self.manga = detailed
         }
         isLoadingMetadata = false
@@ -173,6 +178,9 @@ final class MangaDetailViewModel {
     }
 
     func reloadChaptersOnly(forceRefresh: Bool = false) async -> String? {
+        chapterLoadGeneration += 1
+        let capturedGeneration = chapterLoadGeneration
+        let requestedLanguage = selectedLanguage
         let isInitialLoad = (chapterAvailability == nil)
         if isInitialLoad {
             isLoadingChapters = true
@@ -187,33 +195,44 @@ final class MangaDetailViewModel {
         do {
             let result = try await readingService.loadChapterFeed(
                 for: manga,
-                preferredLanguage: selectedLanguage,
+                preferredLanguage: requestedLanguage,
                 forceRefresh: forceRefresh,
                 enabledProviders: enabledProviders,
                 onProgress: { [weak self] loaded, total in
                     Task { @MainActor [weak self] in
-                        self?.loadedReleaseCount = loaded
-                        self?.expectedReleaseCount = total
+                        guard let self, self.chapterLoadGeneration == capturedGeneration else { return }
+                        self.loadedReleaseCount = loaded
+                        self.expectedReleaseCount = total
                     }
                 }
             )
+            guard !Task.isCancelled, chapterLoadGeneration == capturedGeneration else {
+                return resolvedDexId
+            }
             self.chapterAvailability = result.availability
             self.chapterMetadata = result.metadata
             self.multiSourceReport = result.multiSourceReport
             self.chapterSummary = readingService.buildFeedSummary(
                 for: manga,
-                language: selectedLanguage,
+                language: requestedLanguage,
                 availability: result.availability,
                 metadata: result.metadata,
                 multiSourceReport: result.multiSourceReport
             )
             resolvedDexId = result.resolvedMangaDexId ?? manga.mangaDexId
+        } catch is CancellationError {
+            return resolvedDexId
         } catch {
+            guard !Task.isCancelled, chapterLoadGeneration == capturedGeneration else {
+                return resolvedDexId
+            }
             self.chapterErrorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
 
-        isLoadingChapters = false
-        isRefreshingChapters = false
+        if chapterLoadGeneration == capturedGeneration {
+            isLoadingChapters = false
+            isRefreshingChapters = false
+        }
         return resolvedDexId
     }
 }

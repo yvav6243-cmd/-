@@ -210,6 +210,7 @@ final class ReadingCoordinatorService: ReadingContentProvider, @unchecked Sendab
         // Primary remote reading provider: MangaDex
         var resolvedDex: ResolvedMangaDexEntry? = nil
         var dexFetchResult: MangaDexChapterFetchResult? = nil
+        var dexError: Error? = nil
         var dexErrorMessage: String? = nil
 
         if enabledProviders.contains(.mangaDex) {
@@ -247,7 +248,10 @@ final class ReadingCoordinatorService: ReadingContentProvider, @unchecked Sendab
                     )
                 }
                 throw error
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
+                dexError = error
                 dexErrorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
         }
@@ -461,6 +465,12 @@ final class ReadingCoordinatorService: ReadingContentProvider, @unchecked Sendab
         )
 
         if combined.isEmpty {
+            // CRITICAL RELIABILITY: Never show a misleading "No chapters available" message when the actual cause
+            // was a network timeout, rate limit, HTTP 5xx error, or decoding error on the primary reading provider!
+            if let dexError {
+                throw dexError
+            }
+
             let noTranslationReason: String
             let licensorSuffix = manga.russianLicensors.isEmpty
                 ? ""
@@ -619,12 +629,24 @@ final class ReadingCoordinatorService: ReadingContentProvider, @unchecked Sendab
                 && coverage.regularChapterCount >= (knownTotal ?? 0)
                 && coverage.readableUniqueGroups > 0
 
-            let status: RussianTranslationStatus = isTrulyFullTranslation
-                ? .fullTranslation(availableChapters: coverage.readableUniqueGroups)
-                : .partialTranslation(
+            let isOngoingWithoutGaps = manga.status == .releasing
+                && !coverage.isPartialCatalog
+                && coverage.readableUniqueGroups > 0
+
+            let status: RussianTranslationStatus
+            if isTrulyFullTranslation {
+                status = .fullTranslation(availableChapters: coverage.readableUniqueGroups)
+            } else if isOngoingWithoutGaps {
+                status = .ongoingTranslation(
                     availableChapters: coverage.readableUniqueGroups,
                     totalChapters: knownTotal
                 )
+            } else {
+                status = .partialTranslation(
+                    availableChapters: coverage.readableUniqueGroups,
+                    totalChapters: knownTotal
+                )
+            }
 
             let reportedReleases = meta.providerReportedReleaseCount > 0
                 ? meta.providerReportedReleaseCount

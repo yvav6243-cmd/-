@@ -24,39 +24,47 @@ private final class ControlledMockHTTPClient: HTTPClientProtocol, @unchecked Sen
         return _apiRequestCount
     }
 
-    func send<T: Decodable>(_ endpoint: Endpoint, decoder: JSONDecoder) async throws -> T {
+    private func nextAPIAction(for endpoint: Endpoint) -> (shouldFail: Bool, data: Data?) {
         lock.lock()
+        defer { lock.unlock() }
         _apiRequestCount += 1
         let shouldFail = failPathsContaining.contains(where: { endpoint.path.contains($0) || endpoint.host.contains($0) })
         let match = jsonResponsesByPathContains.first(where: { endpoint.path.contains($0.needle) || endpoint.host.contains($0.needle) })
-        lock.unlock()
+        return (shouldFail, match?.data)
+    }
 
-        if shouldFail {
+    private func nextImageAction(for url: URL) -> (delay: UInt64, shouldFailNow: Bool, payload: Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        _imageRequestCount += 1
+        let delay = imageFetchDelayNanoseconds
+        let shouldFailNow = failFirstImageAttempt && !_failedOnce
+        if shouldFailNow { _failedOnce = true }
+        let payload = imageDataByURL[url.absoluteString] ?? Self.makePNGData(width: 64, height: 64)
+        return (delay, shouldFailNow, payload)
+    }
+
+    func send<T: Decodable>(_ endpoint: Endpoint, decoder: JSONDecoder) async throws -> T {
+        let action = nextAPIAction(for: endpoint)
+        if action.shouldFail {
             throw NetworkError.httpError(statusCode: 503, message: "Mock provider down")
         }
-        guard let data = match?.data else {
+        guard let data = action.data else {
             throw NetworkError.emptyResponse
         }
         return try decoder.decode(T.self, from: data)
     }
 
     func fetchData(from url: URL, useCache: Bool) async throws -> Data {
-        lock.lock()
-        _imageRequestCount += 1
-        let delay = imageFetchDelayNanoseconds
-        let shouldFailNow = failFirstImageAttempt && !_failedOnce
-        if shouldFailNow { _failedOnce = true }
-        let payload = imageDataByURL[url.absoluteString] ?? Self.makePNGData(width: 64, height: 64)
-        lock.unlock()
-
-        if delay > 0 {
-            try await Task.sleep(nanoseconds: delay)
+        let action = nextImageAction(for: url)
+        if action.delay > 0 {
+            try await Task.sleep(nanoseconds: action.delay)
         }
         try Task.checkCancellation()
-        if shouldFailNow {
+        if action.shouldFailNow {
             throw NetworkError.timeout
         }
-        return payload
+        return action.payload
     }
 
     static func makePNGData(width: Int, height: Int) -> Data {

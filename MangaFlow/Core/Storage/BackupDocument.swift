@@ -8,8 +8,11 @@ struct MangaFlowBackupPayload: Codable {
         let mangaId: String
         let sourceRaw: String
         let shikimoriId: Int?
+        let malId: Int?
         let anilistId: Int?
         let mangaDexId: String?
+        let kitsuId: String?
+        let mangaUpdatesId: Int?
         let title: String
         let russianTitle: String?
         let englishTitle: String?
@@ -140,8 +143,11 @@ enum BackupCoordinator {
                 mangaId: item.mangaId,
                 sourceRaw: item.sourceRaw,
                 shikimoriId: item.shikimoriId,
+                malId: item.malId ?? item.shikimoriId,
                 anilistId: item.anilistId,
                 mangaDexId: item.mangaDexId,
+                kitsuId: item.kitsuId,
+                mangaUpdatesId: item.mangaUpdatesId,
                 title: item.title,
                 russianTitle: item.russianTitle,
                 englishTitle: item.englishTitle,
@@ -255,7 +261,7 @@ enum BackupCoordinator {
         let payload = try decoder.decode(MangaFlowBackupPayload.self, from: data)
 
         let existingManga = try context.fetch(FetchDescriptor<SavedManga>())
-        var mangaById = Dictionary(uniqueKeysWithValues: existingManga.map { ($0.mangaId, $0) })
+        var mangaById = Dictionary(existingManga.map { ($0.mangaId, $0) }, uniquingKeysWith: { first, _ in first })
 
         for snap in payload.savedManga {
             let record: SavedManga
@@ -266,8 +272,11 @@ enum BackupCoordinator {
                     id: snap.mangaId,
                     source: MetadataSourceKind(rawValue: snap.sourceRaw) ?? .shikimori,
                     shikimoriId: snap.shikimoriId,
+                    malId: snap.malId ?? snap.shikimoriId,
                     anilistId: snap.anilistId,
                     mangaDexId: snap.mangaDexId,
+                    kitsuId: snap.kitsuId,
+                    mangaUpdatesId: snap.mangaUpdatesId,
                     title: snap.title,
                     russianTitle: snap.russianTitle,
                     englishTitle: snap.englishTitle,
@@ -302,17 +311,23 @@ enum BackupCoordinator {
                 mangaById[snap.mangaId] = record
             }
 
-            record.externalLinksJSON = snap.externalLinksJSON
-            record.readingStatusRaw = snap.readingStatusRaw
+            if let malId = snap.malId { record.malId = record.malId ?? malId }
+            if let kitsuId = snap.kitsuId { record.kitsuId = record.kitsuId ?? kitsuId }
+            if let muId = snap.mangaUpdatesId { record.mangaUpdatesId = record.mangaUpdatesId ?? muId }
+            record.externalLinksJSON = snap.externalLinksJSON ?? record.externalLinksJSON
+            record.readingStatusRaw = snap.readingStatusRaw ?? record.readingStatusRaw
             record.isFavorite = snap.isFavorite || record.isFavorite
             record.personalRating = snap.personalRating ?? record.personalRating
             if !snap.notes.isEmpty { record.notes = snap.notes }
             record.chaptersRead = max(record.chaptersRead, snap.chaptersRead)
-            record.lastReadChapterId = snap.lastReadChapterId ?? record.lastReadChapterId
-            record.lastReadChapterNumber = snap.lastReadChapterNumber ?? record.lastReadChapterNumber
-            record.lastReadChapterTitle = snap.lastReadChapterTitle ?? record.lastReadChapterTitle
-            record.lastReadPageIndex = snap.lastReadPageIndex
-            record.lastReadTotalPages = snap.lastReadTotalPages
+            let snapIsNewer = (snap.lastReadAt ?? .distantPast) >= (record.lastReadAt ?? .distantPast)
+            if snapIsNewer || record.lastReadChapterId == nil {
+                record.lastReadChapterId = snap.lastReadChapterId ?? record.lastReadChapterId
+                record.lastReadChapterNumber = snap.lastReadChapterNumber ?? record.lastReadChapterNumber
+                record.lastReadChapterTitle = snap.lastReadChapterTitle ?? record.lastReadChapterTitle
+                record.lastReadPageIndex = max(record.lastReadPageIndex, snap.lastReadPageIndex)
+                record.lastReadTotalPages = max(record.lastReadTotalPages, snap.lastReadTotalPages)
+            }
             record.preferredTranslationGroupKey = snap.preferredTranslationGroupKey ?? record.preferredTranslationGroupKey
             record.preferredTranslationGroupName = snap.preferredTranslationGroupName ?? record.preferredTranslationGroupName
             record.chapterTranslationOverridesJSON = snap.chapterTranslationOverridesJSON ?? record.chapterTranslationOverridesJSON
@@ -328,7 +343,7 @@ enum BackupCoordinator {
         }
 
         let existingCollections = try context.fetch(FetchDescriptor<MangaCollection>())
-        let collectionsById = Dictionary(uniqueKeysWithValues: existingCollections.map { ($0.id, $0) })
+        let collectionsById = Dictionary(existingCollections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         for colSnap in payload.collections {
             let collection = collectionsById[colSnap.id] ?? {
@@ -352,7 +367,7 @@ enum BackupCoordinator {
         }
 
         let existingProgress = try context.fetch(FetchDescriptor<ChapterProgressRecord>())
-        let progressByKey = Dictionary(uniqueKeysWithValues: existingProgress.map { ($0.chapterKey, $0) })
+        let progressByKey = Dictionary(existingProgress.map { ($0.chapterKey, $0) }, uniquingKeysWith: { first, _ in first })
 
         for progSnap in payload.chapterProgress {
             let key = "\(progSnap.mangaId)::\(progSnap.chapterId)"

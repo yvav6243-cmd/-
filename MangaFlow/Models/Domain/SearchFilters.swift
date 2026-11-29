@@ -61,6 +61,7 @@ struct SearchFilters: Equatable, Codable {
     var selectedGenres: Set<String> = []
     var category: MangaCategory? = nil
     var status: PublicationStatus? = nil
+    var readingStatusFilter: LibraryReadingStatus? = nil
     var releaseYear: Int? = nil
     var minimumRating: Double? = nil // 0 ... 10
     var sortBy: DiscoverSortOption = .popularity
@@ -74,6 +75,7 @@ struct SearchFilters: Equatable, Codable {
         !selectedGenres.isEmpty
             || category != nil
             || status != nil
+            || readingStatusFilter != nil
             || releaseYear != nil
             || (minimumRating != nil && (minimumRating ?? 0) > 0)
             || language != .russian
@@ -86,6 +88,7 @@ struct SearchFilters: Equatable, Codable {
         if !selectedGenres.isEmpty { count += selectedGenres.count }
         if category != nil { count += 1 }
         if status != nil { count += 1 }
+        if readingStatusFilter != nil { count += 1 }
         if releaseYear != nil { count += 1 }
         if let minimumRating, minimumRating > 0 { count += 1 }
         if language != .russian { count += 1 }
@@ -99,6 +102,7 @@ struct SearchFilters: Equatable, Codable {
         selectedGenres.removeAll()
         category = nil
         status = nil
+        readingStatusFilter = nil
         releaseYear = nil
         minimumRating = nil
         sortBy = .popularity

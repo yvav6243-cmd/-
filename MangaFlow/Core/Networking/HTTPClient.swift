@@ -70,7 +70,7 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
         apiConfig.httpShouldUsePipelining = true
         apiConfig.waitsForConnectivity = false
         apiConfig.httpAdditionalHeaders = [
-            "User-Agent": "MangaFlow/1.4 (iOS; Native SwiftUI Reader)"
+            "User-Agent": "MangaFlow/1.5 (iOS; Native SwiftUI Reader)"
         ]
         self.apiSession = URLSession(configuration: apiConfig)
 
@@ -86,7 +86,7 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
         imgConfig.networkServiceType = .responsiveData
         imgConfig.waitsForConnectivity = false
         imgConfig.httpAdditionalHeaders = [
-            "User-Agent": "MangaFlow/1.4 (iOS; Native SwiftUI Reader)"
+            "User-Agent": "MangaFlow/1.5 (iOS; Native SwiftUI Reader)"
         ]
         self.imageSession = URLSession(configuration: imgConfig)
     }
@@ -130,7 +130,7 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
             cachePolicy: useCache ? .returnCacheDataElseLoad : .reloadIgnoringLocalCacheData,
             timeoutInterval: 22
         )
-        mutableRequest.setValue("MangaFlow/1.4 (iOS; Native SwiftUI Reader)", forHTTPHeaderField: "User-Agent")
+        mutableRequest.setValue("MangaFlow/1.5 (iOS; Native SwiftUI Reader)", forHTTPHeaderField: "User-Agent")
         let request = mutableRequest
 
         let dedupKey = "IMG|\(useCache)|\(url.absoluteString)"

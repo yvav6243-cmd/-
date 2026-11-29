@@ -10,7 +10,16 @@ struct DiscoverView: View {
     @State private var isFilterSheetPresented = false
 
     private var savedById: [String: SavedManga] {
-        Dictionary(uniqueKeysWithValues: savedManga.map { ($0.mangaId, $0) })
+        Dictionary(savedManga.map { ($0.mangaId, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private func filteredResults(for vm: DiscoverViewModel) -> [Manga] {
+        guard let readingStatus = vm.filters.readingStatusFilter else {
+            return vm.results
+        }
+        return vm.results.filter { manga in
+            savedById[manga.id]?.readingStatus == readingStatus
+        }
     }
 
     var body: some View {
@@ -62,15 +71,17 @@ struct DiscoverView: View {
                     recentSearchesStrip(vm: vm)
                 }
 
-                if !vm.activeProviders.isEmpty && !vm.results.isEmpty {
+                let displayedResults = filteredResults(for: vm)
+
+                if !vm.activeProviders.isEmpty && !displayedResults.isEmpty {
                     ProviderAttributionBar(
                         providers: vm.activeProviders,
-                        resultCount: vm.results.count
+                        resultCount: displayedResults.count
                     )
                     .padding(.horizontal, DesignTokens.Spacing.md)
                 }
 
-                if vm.isLoading && vm.results.isEmpty {
+                if vm.isLoading && displayedResults.isEmpty {
                     VStack(spacing: 12) {
                         ProgressView()
                             .controlSize(.regular)
@@ -84,12 +95,12 @@ struct DiscoverView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 64)
-                } else if let error = vm.errorMessage, vm.results.isEmpty {
+                } else if let error = vm.errorMessage, displayedResults.isEmpty {
                     ErrorStateView(message: error) {
                         vm.applyFiltersImmediately(preferredSource: container.preferences.preferredMetadataSource)
                     }
                     .padding(.horizontal, DesignTokens.Spacing.md)
-                } else if vm.results.isEmpty {
+                } else if displayedResults.isEmpty {
                     EmptyStateView(
                         icon: "magnifyingglass",
                         title: vm.filters.availabilityFilter == .withTranslatedChapters
@@ -114,7 +125,7 @@ struct DiscoverView: View {
                 } else {
                     if vm.useDetailedListLayout {
                         LazyVStack(spacing: 12) {
-                            ForEach(vm.results) { manga in
+                            ForEach(displayedResults) { manga in
                                 NavigationLink(value: manga) {
                                     MangaRowCard(manga: manga, savedRecord: savedById[manga.id])
                                 }
@@ -136,7 +147,7 @@ struct DiscoverView: View {
                             count: container.preferences.libraryGridColumns
                         )
                         LazyVGrid(columns: columns, spacing: 18) {
-                            ForEach(vm.results) { manga in
+                            ForEach(displayedResults) { manga in
                                 NavigationLink(value: manga) {
                                     MangaPosterCard(manga: manga, savedRecord: savedById[manga.id])
                                 }

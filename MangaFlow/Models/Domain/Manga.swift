@@ -2,6 +2,7 @@ import Foundation
 
 enum RussianTranslationStatus: Codable, Hashable {
     case fullTranslation(availableChapters: Int)
+    case ongoingTranslation(availableChapters: Int, totalChapters: Int?)
     case partialTranslation(availableChapters: Int, totalChapters: Int?)
     case externalOfficialOnly(availableChapters: Int)
     case licensedNoOpenFeed(licensors: [String])
@@ -11,18 +12,23 @@ enum RussianTranslationStatus: Codable, Hashable {
     var badgeText: String {
         switch self {
         case .fullTranslation(let count):
-            return count > 0 ? "Полный RU • \(count) гл." : "Полный RU"
+            return count > 0 ? "Перевод завершён • \(count) гл." : "Перевод завершён"
+        case .ongoingTranslation(let count, let total):
+            if let total, total > 0, count > 0 {
+                return "Перевод идёт • \(count)/\(total) гл."
+            }
+            return count > 0 ? "Перевод идёт • \(count) гл." : "Перевод идёт"
         case .partialTranslation(let count, let total):
             if let total, total > 0, count > 0 {
-                return "RU \(count)/\(total) гл."
+                return "Частичный RU • \(count)/\(total) гл."
             }
             return count > 0 ? "RU • \(count) гл." : "Есть главы RU"
-        case .externalOfficialOnly:
-            return "Офиц. ссылка RU"
+        case .externalOfficialOnly(let count):
+            return count > 0 ? "Офиц. ресурс • \(count) гл." : "Офиц. ссылка RU"
         case .licensedNoOpenFeed:
             return "Лицензия РФ"
         case .unavailable:
-            return "Нет перевода RU"
+            return "Перевод RU не найден"
         case .unchecked:
             return "Каталог"
         }
@@ -32,6 +38,8 @@ enum RussianTranslationStatus: Codable, Hashable {
         switch self {
         case .fullTranslation:
             return "RU ✓"
+        case .ongoingTranslation(let count, _):
+            return count > 0 ? "RU \(count)" : "RU"
         case .partialTranslation(let count, _):
             return count > 0 ? "RU \(count)" : "RU"
         case .externalOfficialOnly:
@@ -48,15 +56,17 @@ enum RussianTranslationStatus: Codable, Hashable {
     var detailedTitle: String {
         switch self {
         case .fullTranslation:
-            return "Полный перевод на русский"
+            return "Перевод на русский завершён"
+        case .ongoingTranslation:
+            return "Перевод на русский продолжается"
         case .partialTranslation:
-            return "Доступны главы на русском"
+            return "Частичный перевод на русский"
         case .externalOfficialOnly:
             return "Официальный внешний источник (RU)"
         case .licensedNoOpenFeed:
             return "Официально лицензировано в РФ"
         case .unavailable:
-            return "Перевод на русский отсутствует"
+            return "Перевод на русский не найден"
         case .unchecked:
             return "Статус перевода проверяется"
         }
@@ -64,7 +74,7 @@ enum RussianTranslationStatus: Codable, Hashable {
 
     var isReadableInApp: Bool {
         switch self {
-        case .fullTranslation, .partialTranslation:
+        case .fullTranslation, .ongoingTranslation, .partialTranslation:
             return true
         default:
             return false

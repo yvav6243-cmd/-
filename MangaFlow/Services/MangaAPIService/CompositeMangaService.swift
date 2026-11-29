@@ -1,5 +1,42 @@
 import Foundation
 
+/// Short-lived TTL metadata cache for enriched multi-provider `Manga` details so reopening detail screens
+/// avoids redundant 6-provider fan-out network calls while allowing pull-to-refresh bypass.
+actor CompositeMetadataCache {
+    private struct Entry {
+        let manga: Manga
+        let expiresAt: Date
+    }
+
+    private var byKey: [String: Entry] = [:]
+    private let ttlSeconds: TimeInterval
+
+    init(ttlSeconds: TimeInterval = 300) {
+        self.ttlSeconds = ttlSeconds
+    }
+
+    func get(key: String) -> Manga? {
+        guard let entry = byKey[key] else { return nil }
+        if entry.expiresAt <= Date() {
+            byKey.removeValue(forKey: key)
+            return nil
+        }
+        return entry.manga
+    }
+
+    func set(key: String, manga: Manga) {
+        byKey[key] = Entry(manga: manga, expiresAt: Date().addingTimeInterval(ttlSeconds))
+        if byKey.count > 120 {
+            let now = Date()
+            byKey = byKey.filter { $0.value.expiresAt > now }
+        }
+    }
+
+    func removeAll() {
+        byKey.removeAll()
+    }
+}
+
 /// Multi-provider catalog orchestrator combining 6 legitimate public APIs with independent fault isolation:
 /// - Shikimori (authoritative Russian titles, synopses, genres, authors & Russian licensors)
 /// - MangaDex (verified Russian/English chapters, external official links, Bayesian ratings)
@@ -14,6 +51,7 @@ final class CompositeMangaService {
     private let jikanService: JikanMetadataService
     private let kitsuService: KitsuMetadataService
     private let mangaUpdatesService: MangaUpdatesService
+    private let metadataCache = CompositeMetadataCache()
 
     init(
         shikimoriService: ShikimoriMetadataService = ShikimoriMetadataService(),
@@ -29,6 +67,10 @@ final class CompositeMangaService {
         self.jikanService = jikanService
         self.kitsuService = kitsuService
         self.mangaUpdatesService = mangaUpdatesService
+    }
+
+    func clearMetadataCache() async {
+        await metadataCache.removeAll()
     }
 
     func fetchDiscoverySection(
@@ -266,11 +308,11 @@ final class CompositeMangaService {
         var kitsuItems = kitsuResult?.items ?? []
         var muItems = muResult?.items ?? []
 
-        // Cross-alias expansion across ALL scripts & acronyms:
+        // Cross-alias expansion runs on page 1 ONLY (so infinite scroll pagination on page 2+ doesn't re-fetch page 1):
         // 1) Russian query -> expand Shikimori/MangaDex canonical English/Romaji title to all other enabled providers
         // 2) Japanese/Korean/Chinese query -> expand MangaDex/AniList/Kitsu canonical title to Shikimori, MAL, MangaUpdates & Kitsu
         // 3) Short acronym or partial Latin query (e.g. "ORV") -> expand top matched canonical English title to sparse providers
-        if isCyrillicQuery {
+        if page == 1 && isCyrillicQuery {
             let cyrSeeds = shikiItems + dexItems
             let canonicalTerms = cyrSeeds.prefix(3)
                 .compactMap { $0.englishTitle ?? $0.romajiTitle ?? $0.originalTitle }
@@ -306,7 +348,7 @@ final class CompositeMangaService {
                 if let extraKitsu { kitsuItems.append(contentsOf: extraKitsu.items) }
                 if let extraMu { muItems.append(contentsOf: extraMu.items) }
             }
-        } else if isNativeCJKOrHangulQuery {
+        } else if page == 1 && isNativeCJKOrHangulQuery {
             let seedItems = dexItems + aniItems + kitsuItems
             let canonicalTerms = seedItems.prefix(3)
                 .compactMap { $0.englishTitle ?? $0.romajiTitle }
@@ -340,7 +382,7 @@ final class CompositeMangaService {
                 if let extraKitsu { kitsuItems.append(contentsOf: extraKitsu.items) }
                 if let extraMu { muItems.append(contentsOf: extraMu.items) }
             }
-        } else {
+        } else if page == 1 {
             // Acronym / short Latin alias expansion (e.g. "ORV" -> "Omniscient Reader's Viewpoint"):
             // If top-ranked seed has a fuller canonical English title that differs from the query, expand to sparse providers.
             let allInitial = aniItems + dexItems + shikiItems + kitsuItems + muItems + jikanItems
@@ -429,9 +471,16 @@ final class CompositeMangaService {
     /// Jikan/MAL scores, Kitsu banners/chapter counts, and MangaUpdates official platform links & publishers.
     func fetchMangaDetails(
         _ manga: Manga,
-        enabledProviders: Set<MetadataSourceKind> = Set(MetadataSourceKind.remoteProviders)
+        enabledProviders: Set<MetadataSourceKind> = Set(MetadataSourceKind.remoteProviders),
+        forceRefresh: Bool = false
     ) async throws -> Manga {
         if manga.source == .local { return manga }
+
+        let providerSig = enabledProviders.map(\.rawValue).sorted().joined(separator: ",")
+        let cacheKey = "\(manga.id)|\(providerSig)"
+        if !forceRefresh, let cached = await metadataCache.get(key: cacheKey) {
+            return cached
+        }
 
         let initial = manga
         var working = manga
@@ -481,6 +530,7 @@ final class CompositeMangaService {
             if let s2 { working = shikimoriService.mergeEnriched(base: working, shikimori: s2) }
         }
 
+        await metadataCache.set(key: cacheKey, manga: working)
         return working
     }
 

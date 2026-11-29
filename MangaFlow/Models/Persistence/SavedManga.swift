@@ -6,8 +6,11 @@ final class SavedManga {
     @Attribute(.unique) var mangaId: String
     var sourceRaw: String
     var shikimoriId: Int?
+    var malId: Int?
     var anilistId: Int?
     var mangaDexId: String?
+    var kitsuId: String?
+    var mangaUpdatesId: Int?
 
     var title: String
     var russianTitle: String?
@@ -68,8 +71,11 @@ final class SavedManga {
         self.mangaId = manga.id
         self.sourceRaw = manga.source.rawValue
         self.shikimoriId = manga.shikimoriId
+        self.malId = manga.malId ?? manga.shikimoriId
         self.anilistId = manga.anilistId
         self.mangaDexId = manga.mangaDexId
+        self.kitsuId = manga.kitsuId
+        self.mangaUpdatesId = manga.mangaUpdatesId
         self.title = manga.title
         self.russianTitle = manga.russianTitle
         self.englishTitle = manga.englishTitle
@@ -245,14 +251,21 @@ final class SavedManga {
         if !manga.tags.isEmpty { self.tags = manga.tags }
         if let year = manga.releaseYear { self.releaseYear = year }
         if manga.status != .unknown { self.publicationStatusRaw = manga.status.rawValue }
-        self.categoryRaw = manga.category.rawValue
+        if self.category == .manga || manga.category != .manga {
+            self.categoryRaw = manga.category.rawValue
+        }
         if let rating = manga.averageRating { self.communityRating = rating }
         if let popularity = manga.popularityCount { self.popularityCount = popularity }
-        if let totalChapters = manga.totalChapters { self.totalChapters = totalChapters }
+        if let totalChapters = manga.totalChapters, totalChapters > 0 {
+            self.totalChapters = max(self.totalChapters ?? 0, totalChapters)
+        }
         if let totalVolumes = manga.totalVolumes { self.totalVolumes = totalVolumes }
         if let shikimoriId = manga.shikimoriId { self.shikimoriId = shikimoriId }
+        if let malId = manga.malId ?? manga.shikimoriId { self.malId = malId }
         if let mangaDexId = manga.mangaDexId { self.mangaDexId = mangaDexId }
         if let anilistId = manga.anilistId { self.anilistId = anilistId }
+        if let kitsuId = manga.kitsuId { self.kitsuId = kitsuId }
+        if let mangaUpdatesId = manga.mangaUpdatesId { self.mangaUpdatesId = mangaUpdatesId }
         if !manga.externalLinks.isEmpty, let encoded = try? JSONEncoder().encode(manga.externalLinks) {
             self.externalLinksJSON = String(data: encoded, encoding: .utf8)
         }
@@ -263,8 +276,11 @@ final class SavedManga {
             id: mangaId,
             source: MetadataSourceKind(rawValue: sourceRaw) ?? .shikimori,
             shikimoriId: shikimoriId,
+            malId: malId ?? shikimoriId,
             anilistId: anilistId,
             mangaDexId: mangaDexId,
+            kitsuId: kitsuId,
+            mangaUpdatesId: mangaUpdatesId,
             title: title,
             russianTitle: russianTitle,
             englishTitle: englishTitle,

@@ -32,13 +32,20 @@ struct DiscoverFilterSheet: View {
                 } header: {
                     Text("Язык и статус перевода")
                 } footer: {
-                    Text("По умолчанию используется русский язык (RU). Поиск охватывает Shikimori, MangaDex, AniList и MyAnimeList без автоматической подмены английскими главами.")
+                    Text("По умолчанию используется русский язык (RU). Поиск охватывает Shikimori, MangaDex, AniList, MyAnimeList, Kitsu и MangaUpdates без автоматической подмены английскими главами.")
                 }
 
-                Section("Сортировка") {
+                Section("Сортировка и статус чтения") {
                     Picker("Сортировать", selection: $filters.sortBy) {
                         ForEach(DiscoverSortOption.allCases) { option in
                             Text(option.displayName).tag(option)
+                        }
+                    }
+
+                    Picker("Статус в библиотеке", selection: $filters.readingStatusFilter) {
+                        Text("Любой").tag(LibraryReadingStatus?.none)
+                        ForEach(LibraryReadingStatus.allCases) { status in
+                            Label(status.displayName, systemImage: status.icon).tag(LibraryReadingStatus?.some(status))
                         }
                     }
                 }

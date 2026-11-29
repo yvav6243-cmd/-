@@ -16,6 +16,8 @@ final class DiscoverViewModel {
 
     private let mangaService: CompositeMangaService
     private var searchTask: Task<Void, Never>?
+    private var loadMoreTask: Task<Void, Never>?
+    private var searchGeneration: Int = 0
     private var hasPerformedInitialLoad = false
 
     init(mangaService: CompositeMangaService) {
@@ -30,9 +32,10 @@ final class DiscoverViewModel {
 
     func scheduleDebouncedSearch(preferredSource: MetadataSourceKind, onCommittedQuery: ((String) -> Void)? = nil) {
         searchTask?.cancel()
+        loadMoreTask?.cancel()
         let capturedQuery = filters.query
         searchTask = Task {
-            try? await Task.sleep(nanoseconds: 380_000_000)
+            try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled else { return }
             if capturedQuery.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 {
                 onCommittedQuery?(capturedQuery)
@@ -43,7 +46,8 @@ final class DiscoverViewModel {
 
     func applyFiltersImmediately(preferredSource: MetadataSourceKind) {
         searchTask?.cancel()
-        Task {
+        loadMoreTask?.cancel()
+        searchTask = Task {
             await executeSearch(resetPage: true, preferredSource: preferredSource)
         }
     }
@@ -56,59 +60,76 @@ final class DiscoverViewModel {
             return
         }
 
+        let capturedGeneration = searchGeneration
+        let capturedFilters = filters
+        let nextPage = currentPage + 1
         isLoadingMore = true
-        defer { isLoadingMore = false }
 
-        do {
-            let nextPage = currentPage + 1
-            let response = try await mangaService.searchManga(
-                filters: filters,
-                preferredSource: preferredSource,
-                enabledProviders: AppPreferences.shared.enabledProviders,
-                page: nextPage,
-                perPage: 24
-            )
-            let existingIds = Set(results.map(\.id))
-            let newItems = response.items.filter { !existingIds.contains($0.id) }
-            results.append(contentsOf: newItems)
-            if !response.activeProviders.isEmpty {
-                activeProviders = (activeProviders + response.activeProviders).uniqued()
+        loadMoreTask?.cancel()
+        let task = Task { @MainActor in
+            defer {
+                if self.searchGeneration == capturedGeneration {
+                    self.isLoadingMore = false
+                }
             }
-            currentPage = response.currentPage
-            hasNextPage = response.hasNextPage
-        } catch {
-            // Preserve existing results smoothly on transient pagination error
+            do {
+                let response = try await mangaService.searchManga(
+                    filters: capturedFilters,
+                    preferredSource: preferredSource,
+                    enabledProviders: AppPreferences.shared.enabledProviders,
+                    page: nextPage,
+                    perPage: 24
+                )
+                guard !Task.isCancelled, self.searchGeneration == capturedGeneration else { return }
+                let existingIds = Set(self.results.map(\.id))
+                let newItems = response.items.filter { !existingIds.contains($0.id) }
+                self.results.append(contentsOf: newItems)
+                if !response.activeProviders.isEmpty {
+                    self.activeProviders = (self.activeProviders + response.activeProviders).uniqued()
+                }
+                self.currentPage = response.currentPage
+                self.hasNextPage = response.hasNextPage
+            } catch {
+                // Preserve existing results smoothly on transient pagination error
+            }
         }
+        loadMoreTask = task
+        await task.value
     }
 
     func executeSearch(resetPage: Bool, preferredSource: MetadataSourceKind) async {
+        searchGeneration += 1
+        let capturedGeneration = searchGeneration
+        let capturedFilters = filters
+
         if resetPage {
             currentPage = 1
             isLoading = true
+            isLoadingMore = false
             errorMessage = nil
         }
 
         do {
             let response = try await mangaService.searchManga(
-                filters: filters,
+                filters: capturedFilters,
                 preferredSource: preferredSource,
                 enabledProviders: AppPreferences.shared.enabledProviders,
                 page: 1,
                 perPage: 24
             )
-            if !Task.isCancelled {
-                results = response.items
-                activeProviders = response.activeProviders
-                currentPage = response.currentPage
-                hasNextPage = response.hasNextPage
-            }
+            guard !Task.isCancelled, searchGeneration == capturedGeneration else { return }
+            results = response.items
+            activeProviders = response.activeProviders
+            currentPage = response.currentPage
+            hasNextPage = response.hasNextPage
+        } catch is CancellationError {
+            return
         } catch {
-            if !Task.isCancelled {
-                errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            }
+            guard !Task.isCancelled, searchGeneration == capturedGeneration else { return }
+            errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
 
-        if !Task.isCancelled {
+        if !Task.isCancelled && searchGeneration == capturedGeneration {
             isLoading = false
         }
     }

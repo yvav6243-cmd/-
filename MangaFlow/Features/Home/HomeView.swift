@@ -16,7 +16,7 @@ struct HomeView: View {
     @State private var navigationPath = NavigationPath()
 
     private var savedById: [String: SavedManga] {
-        Dictionary(uniqueKeysWithValues: savedManga.map { ($0.mangaId, $0) })
+        Dictionary(savedManga.map { ($0.mangaId, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     private var continueReadingItems: [SavedManga] {
@@ -74,6 +74,7 @@ struct HomeView: View {
                                         await vm.reload(
                                             preferredSource: container.preferences.preferredMetadataSource,
                                             language: container.preferences.contentLanguage,
+                                            enabledProviders: container.preferences.enabledProviders,
                                             favoriteGenres: topUserGenres
                                         )
                                     }
@@ -161,16 +162,18 @@ struct HomeView: View {
                 await viewModel?.reload(
                     preferredSource: container.preferences.preferredMetadataSource,
                     language: container.preferences.contentLanguage,
+                    enabledProviders: container.preferences.enabledProviders,
                     favoriteGenres: topUserGenres
                 )
             }
-            .task(id: container.preferences.preferredChapterLanguage) {
+            .task(id: "\(container.preferences.preferredChapterLanguage)|\(container.preferences.enabledProviderRawValues.joined(separator: ","))") {
                 if viewModel == nil {
                     viewModel = HomeViewModel(mangaService: container.mangaService)
                 }
                 await viewModel?.loadIfNeeded(
                     preferredSource: container.preferences.preferredMetadataSource,
                     language: container.preferences.contentLanguage,
+                    enabledProviders: container.preferences.enabledProviders,
                     favoriteGenres: topUserGenres
                 )
             }

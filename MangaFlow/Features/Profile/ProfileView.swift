@@ -221,10 +221,13 @@ struct ProfileView: View {
 
                     Button("Очистить кэш изображений") {
                         Haptics.notification(.success)
-                        container.imageCache.clearAllCaches()
-                        container.readingService.clearPageMetadataCache()
-                        refreshStorageUsage()
-                        statusBannerMessage = "Кэш изображений, страниц и сетевых ответов очищен."
+                        Task {
+                            await container.imageCache.clearAllCachesAsync()
+                            container.readingService.clearPageMetadataCache()
+                            await container.mangaService.clearMetadataCache()
+                            refreshStorageUsage()
+                            statusBannerMessage = "Кэш изображений, страниц и сетевых ответов очищен."
+                        }
                     }
 
                     HStack {
@@ -245,7 +248,7 @@ struct ProfileView: View {
 
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("MangaFlow v1.4 (iOS 27 • RU)")
+                        Text("MangaFlow v\(appVersionString) (iOS 27 • RU)")
                             .font(.mfSubtitle)
                         Text("Мульти-поиск и проверка доступности по 6 источникам: Shikimori, MangaDex v5, AniList, MyAnimeList (Jikan), Kitsu и MangaUpdates + официальные платформы. Все данные и прогресс хранятся локально в SwiftData.")
                             .font(.mfMicro)
@@ -340,6 +343,10 @@ struct ProfileView: View {
         }
     }
 
+    private var appVersionString: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.0"
+    }
+
     private func performFullReset() {
         for item in savedManga { modelContext.delete(item) }
         for col in collections { modelContext.delete(col) }
@@ -348,9 +355,13 @@ struct ProfileView: View {
         try? modelContext.save()
 
         container.localStore.clearAllImportedFiles()
-        container.imageCache.clearAllCaches()
+        container.readingService.clearPageMetadataCache()
         container.preferences.resetToDefaults()
-        refreshStorageUsage()
-        statusBannerMessage = "Все локальные данные и настройки сброшены."
+        Task {
+            await container.imageCache.clearAllCachesAsync()
+            await container.mangaService.clearMetadataCache()
+            refreshStorageUsage()
+            statusBannerMessage = "Все локальные данные и настройки сброшены."
+        }
     }
 }

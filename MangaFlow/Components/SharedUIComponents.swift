@@ -65,6 +65,7 @@ struct TranslationStatusPill: View {
     private var tint: Color {
         switch status {
         case .fullTranslation: return .green
+        case .ongoingTranslation: return .teal
         case .partialTranslation: return .accentColor
         case .externalOfficialOnly: return .blue
         case .licensedNoOpenFeed: return .orange
@@ -76,6 +77,7 @@ struct TranslationStatusPill: View {
     private var iconName: String {
         switch status {
         case .fullTranslation: return "checkmark.seal.fill"
+        case .ongoingTranslation: return "arrow.triangle.2.circlepath.circle.fill"
         case .partialTranslation: return "book.pages.fill"
         case .externalOfficialOnly: return "arrow.up.right.circle.fill"
         case .licensedNoOpenFeed: return "building.columns.fill"

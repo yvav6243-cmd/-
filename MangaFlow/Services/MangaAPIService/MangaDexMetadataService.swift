@@ -243,7 +243,13 @@ final class MangaDexMetadataService: MangaMetadataProvider {
 
         switch filters.sortBy {
         case .popularity, .trending:
-            queryItems.append(URLQueryItem(name: "order[followedCount]", value: "desc"))
+            // CRITICAL: When searching by title on MangaDex v5, `order[followedCount]=desc` overrides text relevance
+            // and buries exact matches (like "The Beginning After the End" or "The World After the Fall") under unrelated hits!
+            if !trimmed.isEmpty {
+                queryItems.append(URLQueryItem(name: "order[relevance]", value: "desc"))
+            } else {
+                queryItems.append(URLQueryItem(name: "order[followedCount]", value: "desc"))
+            }
         case .rating:
             queryItems.append(URLQueryItem(name: "order[rating]", value: "desc"))
         case .latestUpdates:
@@ -321,17 +327,32 @@ final class MangaDexMetadataService: MangaMetadataProvider {
             path: "/manga",
             queryItems: [
                 URLQueryItem(name: "title", value: trimmed),
-                URLQueryItem(name: "limit", value: "8"),
+                URLQueryItem(name: "limit", value: "10"),
                 URLQueryItem(name: "contentRating[]", value: "safe"),
                 URLQueryItem(name: "contentRating[]", value: "suggestive"),
                 URLQueryItem(name: "contentRating[]", value: "erotica"),
-                URLQueryItem(name: "order[followedCount]", value: "desc")
+                URLQueryItem(name: "order[relevance]", value: "desc")
             ]
         )
         guard let envelope: MangaDexListEnvelope = try? await httpClient.send(endpoint, decoder: JSONDecoder()) else {
             return []
         }
         return envelope.data.map { $0.toDomainManga() }
+    }
+
+    /// Decodes MangaDex `attributes.links["mu"]` into MangaUpdates REST v1 integer `series_id`.
+    /// Supports both legacy base-10 numeric IDs (e.g. "12345") and modern 7-character base-36 slugs (e.g. "n50wl4o" -> 50369844984).
+    static func parseMangaUpdatesLinkId(_ raw: String?) -> Int? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        if trimmed.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            return Int(trimmed)
+        }
+        if (4...12).contains(trimmed.count), trimmed.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) {
+            return Int(trimmed, radix: 36)
+        }
+        return nil
     }
 
     private func baseQueryItems(
@@ -466,12 +487,23 @@ struct MangaDexMangaDTO: Decodable {
         let ruCandidates: [String] = ([attributes.title?.russianValue] + altMaps.map(\.russianValue))
             .compactMap { $0 }
             .uniqued()
-        let enCandidates: [String] = ([attributes.title?.englishValue] + altMaps.map(\.englishValue))
+        var enCandidates: [String] = ([attributes.title?.englishValue] + altMaps.map(\.englishValue))
             .compactMap { $0 }
             .uniqued()
 
         let romajiTitle: String? = attributes.title?.romajiValue
             ?? altMaps.compactMap(\.romajiValue).first
+        // Some Korean manhwa on MangaDex store their official English title under `ko-ro` (e.g. "Return of the Blossoming Blade").
+        // Safely promote it ONLY when it contains explicit English title markers and is NOT romanized Korean/Japanese/Chinese.
+        if enCandidates.isEmpty,
+           let koRo = attributes.title?.values["ko-ro"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           TitleLocalizationEngine.isVerifiedEnglishTitle(koRo) {
+            let low = " " + koRo.lowercased() + " "
+            let englishMarkers = [" of ", " the ", " after ", " and ", " with ", " from ", " return ", " blade", " reader", " hunter", " leveling", " tower", " world", " sect"]
+            if englishMarkers.contains(where: { low.contains($0) }) {
+                enCandidates.append(koRo)
+            }
+        }
         let nativeTitle: String? = attributes.title?.nativeOriginalValue(for: origLang)
             ?? altMaps.compactMap { $0.nativeOriginalValue(for: origLang) }.first
         let rawOriginalFallback: String? = romajiTitle
@@ -508,11 +540,11 @@ struct MangaDexMangaDTO: Decodable {
             }
         }
 
-        // Cross-reference MAL, AniList, Kitsu & MangaUpdates IDs natively supplied by MangaDex `attributes.links`!
+        // Cross-reference MAL, AniList, Kitsu & MangaUpdates (legacy numeric + base-36 slug) IDs natively supplied by MangaDex!
         let parsedMalId = attributes.links?.values["mal"].flatMap(Int.init)
         let parsedAniListId = attributes.links?.values["al"].flatMap(Int.init)
         let parsedKitsuId = attributes.links?.values["kt"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parsedMuId = attributes.links?.values["mu"].flatMap(Int.init)
+        let parsedMuId = MangaDexMetadataService.parseMangaUpdatesLinkId(attributes.links?.values["mu"])
 
         // Descriptions strictly obey 1. Russian -> 2. English -> 3. Original (never random third language)
         let ruDescription = HTMLSanitizer.clean(attributes.description?.russianValue)
