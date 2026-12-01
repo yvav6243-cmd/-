@@ -347,10 +347,12 @@ final class MangaDexMetadataService: MangaMetadataProvider {
             return nil
         }
         if trimmed.allSatisfy({ $0.isASCII && $0.isNumber }) {
-            return Int(trimmed)
+            guard let value = Int(trimmed), value > 0 else { return nil }
+            return value
         }
         if (4...12).contains(trimmed.count), trimmed.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) {
-            return Int(trimmed, radix: 36)
+            guard let value = Int(trimmed, radix: 36), value > 0 else { return nil }
+            return value
         }
         return nil
     }
