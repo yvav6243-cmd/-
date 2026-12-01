@@ -678,7 +678,7 @@ final class SystemOverhaulAndRealProvidersTests: XCTestCase {
             category: .manhwa,
             totalChapters: 313
         )
-        let saved = SavedManga(from: orv, readingStatus: .reading)
+        let saved = SavedManga(manga: orv, readingStatus: .reading)
         saved.chaptersRead = 45
         saved.lastReadPageIndex = 12
         saved.lastReadAt = Date(timeIntervalSince1970: 1_700_000_000)
