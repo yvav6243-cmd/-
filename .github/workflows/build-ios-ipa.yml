@@ -32,21 +32,25 @@ jobs:
 
       - name: Run Unit Tests on iPhone Simulator
         run: |
-          DEST=$(xcodebuild -project MangaFlow.xcodeproj -scheme MangaFlow -showdestinations 2>/dev/null | python3 -c '
+          SIM_ID=$(xcodebuild -project MangaFlow.xcodeproj -scheme MangaFlow -showdestinations 2>/dev/null | python3 -c '
           import re, sys
           for line in sys.stdin:
               if "platform:iOS Simulator" in line and "iPhone" in line and "placeholder" not in line and "error:" not in line:
                   m = re.search(r"id:([A-Fa-f0-9-]+)", line)
                   if m:
-                      print("platform=iOS Simulator,id=" + m.group(1))
+                      print(m.group(1))
                       sys.exit(0)
           ')
-          echo "Testing on: $DEST"
-          if [[ -n "$DEST" ]]; then
+          echo "Testing on Simulator ID: $SIM_ID"
+          if [[ -n "$SIM_ID" ]]; then
+            xcrun simctl boot "$SIM_ID" || true
             xcodebuild test \
               -project MangaFlow.xcodeproj \
               -scheme MangaFlow \
-              -destination "$DEST" \
+              -destination "platform=iOS Simulator,id=$SIM_ID" \
+              -parallel-testing-enabled NO \
+              -test-timeouts-enabled YES \
+              -default-test-execution-time-allowance 90 \
               CODE_SIGNING_ALLOWED=NO
           else
             echo "WARNING: No matching iOS Simulator runtime found; proceeding directly to arm64 Release archive."
