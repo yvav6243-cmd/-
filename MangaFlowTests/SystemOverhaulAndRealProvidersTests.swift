@@ -857,7 +857,11 @@ final class SystemOverhaulAndRealProvidersTests: XCTestCase {
             let orvShikiResponse = try await shikiService.searchManga(filters: shikiFilters, page: 1, perPage: 10)
             let orvShiki = orvShikiResponse.items.first(where: { $0.shikimoriId == 132214 }) ?? orvShikiResponse.items.first
             XCTAssertEqual(orvShiki?.shikimoriId, 132214)
-            XCTAssertEqual(orvShiki?.title, "Всеведущий читатель")
+            XCTAssertEqual(orvShiki?.hasRussianTitle, true)
+            XCTAssertTrue(
+                orvShiki?.title.lowercased().contains("всеведущ") == true,
+                "Expected verified Russian ORV title (official 'Точка зрения Всеведущего читателя' or 'Всеведущий читатель'), got: \(orvShiki?.title ?? "nil")"
+            )
             verifiedProviderChecks += 1
         } catch where isTransientUpstreamError(error) {
             // Shared CI runner IP rate-limited by Shikimori
